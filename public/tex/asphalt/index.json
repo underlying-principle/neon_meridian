@@ -1,0 +1,11 @@
+{
+  "id": "Asphalt012",
+  "slot": "asphalt",
+  "maps": [
+    "color",
+    "disp",
+    "normal",
+    "rough"
+  ],
+  "tileMetres": 4
+}

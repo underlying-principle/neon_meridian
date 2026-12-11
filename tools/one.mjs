@@ -1,0 +1,15 @@
+import puppeteer from 'puppeteer-core';
+import { existsSync } from 'node:fs';
+const CHROME = ['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Google/Chrome/Application/chrome.exe'].find(p=>existsSync(p));
+const b = await puppeteer.launch({ executablePath: CHROME, headless:'new', args:['--headless=new','--enable-unsafe-swiftshader','--use-angle=swiftshader','--use-gl=angle','--no-sandbox','--disable-gpu-sandbox','--window-size=1280,720'], defaultViewport:{width:1280,height:720}, protocolTimeout:600000});
+const p = await b.newPage();
+const errors = [];
+p.on('pageerror', e => errors.push(e.message));
+await p.goto('http://127.0.0.1:8099/', {waitUntil:'domcontentloaded', timeout:120000});
+await p.waitForFunction('window.__ready === true', {timeout:300000, polling:250});
+await p.evaluate(() => { window.__play('free'); window.__teleport(0, -260, 0); window.__freecam(0,24,-260, 0,0,-520); });
+await p.evaluate(() => new Promise(r=>{let n=0;const t=()=>{if(++n>40)return r(1);requestAnimationFrame(t);};t();}));
+await p.screenshot({ path: 'shots/final/downhill.png' });
+const d = await p.evaluate(() => window.__diag());
+console.log(JSON.stringify({ draws: d.draws, tris: d.tris, errors }));
+await b.close();

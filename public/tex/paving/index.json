@@ -1,0 +1,12 @@
+{
+  "id": "PavingStones070",
+  "slot": "paving",
+  "maps": [
+    "ao",
+    "color",
+    "disp",
+    "normal",
+    "rough"
+  ],
+  "tileMetres": 4
+}

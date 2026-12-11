@@ -1,0 +1,21 @@
+# Build output
+node_modules/
+dist/
+release/
+*.log
+.venv/
+
+# Local scratch / offline experiments
+assets-src/
+
+# Asset fetcher scratch: downloaded zips + unpack staging (regenerable, ~120 MB)
+.asset-tmp/
+
+# QA capture output from tools/shot.mjs, tools/shots.mjs, tools/quick.mjs.
+# These are development screenshots, not source, and run to hundreds of MB.
+shots/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp

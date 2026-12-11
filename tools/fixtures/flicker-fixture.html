@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>flicker fixture</title>
+<style>
+  html,body{margin:0;width:100%;height:100%;background:#05060f;overflow:hidden}
+  #hud{position:fixed;top:20px;left:20px;color:#e8ecf6;font:600 28px "Segoe UI",sans-serif;
+       background:rgba(10,12,22,0.8);padding:10px 16px;border-radius:6px;z-index:5}
+  #game{position:fixed;inset:0;width:100%;height:100%;display:block}
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/node_modules/three/build/three.module.js",
+  "postprocessing": "/node_modules/postprocessing/build/index.js"
+} }
+</script>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hud">frame 0</div>
+<script type="module">
+const mode = new URLSearchParams(location.search).get('mode') ?? 'A';
+const hud = document.getElementById('hud');
+const canvas = document.getElementById('game');
+let frame = 0;
+const t0 = performance.now();
+
+function tick(fpsEl) {
+  frame++;
+  hud.textContent = `${mode} frame ${frame}  ${performance.now() - t0 | 0}ms`;
+  window.requestAnimationFrame(() => tick(fpsEl));
+}
+
+if (mode === 'A') {
+  // Raw WebGL: animated clear colour + spinning triangle. No libraries.
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
+  const vs = `attribute vec2 p; uniform float t; void main(){ float a=t*0.001;
+    vec2 q=vec2(p.x*cos(a)-p.y*sin(a), p.x*sin(a)+p.y*cos(a));
+    gl_Position=vec4(q,0.0,1.0);} `;
+  const fs = `precision highp float; void main(){ gl_FragColor=vec4(0.1,0.5,0.9,1.0);} `;
+  const prog = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(prog, s);
+  }
+  gl.linkProgram(prog); gl.useProgram(prog);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0,0.7, -0.7,-0.6, 0.7,-0.6]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'p');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const tLoc = gl.getUniformLocation(prog, 't');
+  function draw(t) {
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0.03 + 0.05 * Math.sin(t * 0.001), 0.03, 0.08, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform1f(tLoc, t);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    window.requestAnimationFrame(draw);
+  }
+  window.requestAnimationFrame(draw);
+  tick();
+} else {
+  // three.js plain (B) or three.js + postprocessing chain (C).
+  const THREE = await import('three');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, alpha: false });
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x1e1d38, 0.0038);
+  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.12, 1400);
+  const hemi = new THREE.HemisphereLight(0x6f7fc0, 0x4a2448, 6.4); scene.add(hemi);
+  const moon = new THREE.DirectionalLight(0xc9d6ff, 2.4); moon.position.set(-90, 130, -60); scene.add(moon);
+
+  // A small neon-ish city stand-in: emissive boxes on a dark plane.
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+  const matA = new THREE.MeshStandardMaterial({ color: 0x2c3646, roughness: 0.8 });
+  const matE = new THREE.MeshStandardMaterial({ color: 0x101018, emissive: 0xff2fbe, emissiveIntensity: 2.4 });
+  const matE2 = new THREE.MeshStandardMaterial({ color: 0x101018, emissive: 0x35e8ff, emissiveIntensity: 2.0 });
+  const group = new THREE.Group();
+  for (let x = -12; x <= 12; x++) {
+    for (let z = -12; z <= 12; z++) {
+      if ((x + z) % 5 === 0) continue; // street gap
+      const h = 4 + Math.abs(Math.sin(x * 12.9898 + z * 78.233) * 14);
+      const m = new THREE.Mesh(geo, (x * z) % 7 === 0 ? matE : ((x * z) % 5 === 0 ? matE2 : matA));
+      m.position.set(x * 14, h / 2, z * 14);
+      m.scale.set(8, h, 8);
+      group.add(m);
+    }
+  }
+  const road = new THREE.Mesh(new THREE.PlaneGeometry(800, 800), new THREE.MeshStandardMaterial({ color: 0x15161c, roughness: 0.4, metalness: 0.3 }));
+  road.rotation.x = -Math.PI / 2; group.add(road);
+  scene.add(group);
+
+  let composer = null, bloom;
+  if (mode === 'C') {
+    const pp = await import('postprocessing');
+    composer = new pp.EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 0 });
+    composer.addPass(new pp.RenderPass(scene, camera));
+    bloom = new pp.BloomEffect({ intensity: 0.95, luminanceThreshold: 0.84, luminanceSmoothing: 0.34, mipmapBlur: true, radius: 0.78 });
+    const tone = new pp.ToneMappingEffect({ mode: pp.ToneMappingMode.ACES_FILMIC });
+    const vig = new pp.VignetteEffect({ offset: 0.26, darkness: 0.62 });
+    const noise = new pp.NoiseEffect({ blendFunction: pp.BlendFunction.OVERLAY, premultiply: true });
+    noise.blendMode.opacity.value = 0.12;
+    composer.addPass(new pp.EffectPass(camera, bloom));
+    composer.addPass(new pp.EffectPass(camera, tone, vig, noise));
+    composer.addPass(new pp.EffectPass(camera, new pp.SMAAEffect()));
+  }
+
+  let ang = 0;
+  function draw() {
+    ang += 0.004;
+    camera.position.set(Math.sin(ang) * 60, 18 + 6 * Math.sin(ang * 0.7), Math.cos(ang) * 60);
+    camera.lookAt(0, 8, 0);
+    if (composer) composer.render(0.016); else renderer.render(scene, camera);
+    window.requestAnimationFrame(draw);
+  }
+  window.requestAnimationFrame(draw);
+  tick();
+}
+
+window.__fixtureReady = true;
+</script>
+</body>
+</html>

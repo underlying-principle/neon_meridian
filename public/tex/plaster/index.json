@@ -1,0 +1,11 @@
+{
+  "id": "Plaster001",
+  "slot": "plaster",
+  "maps": [
+    "color",
+    "disp",
+    "normal",
+    "rough"
+  ],
+  "tileMetres": 4
+}

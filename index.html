@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="description" content="NEON MERIDIAN — night-city racing and exploration across three neon cities." />
+  <meta name="theme-color" content="#05060f" />
+  <title>NEON MERIDIAN</title>
+  <!-- Inline favicon: keeps the console clean without shipping a binary asset. -->
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2305060f'/%3E%3Cpath d='M7 23V9l9 9V9' stroke='%2335e8ff' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M20 23V9l5 7 5-7v14' stroke='%23ff3df0' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <!-- Playgama required step 1: the @playgama/bridge Vite plugin injects the Bridge SDK
+       as the first script in <head>; src/main.ts initializes it before loading the game. -->
+  <style>
+    :root {
+      color-scheme: dark;
+      --nm-cyan: #35e8ff;
+      --nm-magenta: #ff3df0;
+    }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: #05060f; overflow: hidden;
+      /* Playgama 1.4.5: no text selection / context menu on long press */
+      -webkit-user-select: none; user-select: none;
+      -webkit-touch-callout: none;
+      touch-action: none;
+      overscroll-behavior: none;
+    }
+    #app { position: fixed; inset: 0; }
+    /* Palette-matched underlay behind the canvas. When the compositor drops the
+       accelerated canvas layer for a frame (GPU memory pressure on iGPUs), what
+       shows through is ambient city haze instead of a black punch. */
+    #underlay { position: absolute; inset: 0;
+      background:
+        radial-gradient(120% 60% at 50% 100%, rgba(90,31,82,0.55) 0%, rgba(18,58,74,0.35) 45%, transparent 75%),
+        linear-gradient(180deg, #0b0a1c 0%, #141227 55%, #1d2038 100%); }
+    #game-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; }
+    #boot {
+      position: absolute; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 18px;
+      background: radial-gradient(120% 90% at 50% 10%, #101324 0%, #05060f 70%);
+      font-family: "Segoe UI", system-ui, sans-serif; color: #cfd6ff;
+      transition: opacity 0.45s ease;
+    }
+    #boot.hidden { opacity: 0; pointer-events: none; }
+    #boot-title {
+      font-size: clamp(26px, 5vw, 44px); font-weight: 800; letter-spacing: 0.22em;
+      color: #eef1ff;
+      text-shadow: 0 0 18px rgba(53, 232, 255, 0.55), 0 0 46px rgba(255, 61, 240, 0.35);
+    }
+    #boot-sub { font-size: 12px; letter-spacing: 0.35em; color: #7d86b8; text-transform: uppercase; }
+    #boot-bar-wrap { width: min(420px, 72vw); height: 6px; border-radius: 3px; background: #141831; overflow: hidden; }
+    #boot-bar { width: 0%; height: 100%; background: linear-gradient(90deg, var(--nm-cyan), var(--nm-magenta)); transition: width 0.15s linear; }
+    #boot-status { font-size: 12px; color: #66709f; letter-spacing: 0.08em; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="underlay"></div>
+    <canvas id="game-canvas" aria-label="NEON MERIDIAN"></canvas>
+    <div id="boot">
+      <div id="boot-title">NEON MERIDIAN</div>
+      <div id="boot-sub">an open city at night</div>
+      <div id="boot-bar-wrap"><div id="boot-bar"></div></div>
+      <div id="boot-status">initializing</div>
+    </div>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

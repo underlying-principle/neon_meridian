@@ -1,0 +1,12 @@
+{
+  "id": "Bricks113A",
+  "slot": "brick",
+  "maps": [
+    "ao",
+    "color",
+    "disp",
+    "normal",
+    "rough"
+  ],
+  "tileMetres": 4
+}

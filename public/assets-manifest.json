@@ -1,0 +1,69 @@
+{
+  "pbr": [
+    {
+      "id": "Asphalt012",
+      "slot": "asphalt",
+      "maps": [
+        "color",
+        "disp",
+        "normal",
+        "rough"
+      ],
+      "tileMetres": 4
+    },
+    {
+      "id": "PavingStones070",
+      "slot": "paving",
+      "maps": [
+        "ao",
+        "color",
+        "disp",
+        "normal",
+        "rough"
+      ],
+      "tileMetres": 4
+    },
+    {
+      "id": "Bricks113A",
+      "slot": "brick",
+      "maps": [
+        "ao",
+        "color",
+        "disp",
+        "normal",
+        "rough"
+      ],
+      "tileMetres": 4
+    },
+    {
+      "id": "Concrete034",
+      "slot": "concrete",
+      "maps": [
+        "color",
+        "disp",
+        "normal",
+        "rough"
+      ],
+      "tileMetres": 4
+    },
+    {
+      "id": "Plaster001",
+      "slot": "plaster",
+      "maps": [
+        "color",
+        "disp",
+        "normal",
+        "rough"
+      ],
+      "tileMetres": 4
+    }
+  ],
+  "hdr": [
+    {
+      "id": "shanghai_bund",
+      "file": "shanghai_bund_2k.hdr",
+      "bytes": 6467753
+    }
+  ],
+  "generated": "2026-12-11T11:06:50.286Z"
+}
