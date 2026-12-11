@@ -224,6 +224,12 @@ async function main() {
   const manifest = { pbr, hdr, generated: new Date().toISOString() };
   await writeFile(path.join(PUBLIC, 'assets-manifest.json'), JSON.stringify(manifest, null, 2));
   console.log(`\nWrote public/assets-manifest.json (${pbr.length} materials, ${hdr.length} HDRIs)`);
+
+  // Drop the download/unpack scratch. It holds ~120 MB of zips and extracted
+  // source files that nothing reads after the copy, and leaving it behind is how
+  // it ended up in the first commit. `.asset-tmp/` is gitignored as a backstop.
+  await rm(TMP, { recursive: true, force: true });
+  console.log('Removed .asset-tmp scratch directory');
 }
 
 main().catch((err) => {
