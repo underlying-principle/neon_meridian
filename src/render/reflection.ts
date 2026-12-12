@@ -39,36 +39,33 @@ varying vec4 vProj;
 varying vec3 vWorld;
 
 void main() {
+  // Distance fade first, before any texture work: the overlay covers the whole
+  // map, most of it far away, and a pixel that fades out should cost no taps.
+  float d = length(vWorld - uCamPos);
+  float fade = exp(-d * 0.0038) * smoothstep(1.0, 8.0, d);
+  if (fade < 0.004) discard;
+
   vec2 uv = vProj.xy / max(vProj.w, 0.0001);
 
-  // Ripple distortion from a slow noise field.
-  float n1 = texture2D(tNoise, vWorld.xz * 0.045 + vec2(uTime * 0.012, 0.0)).r;
-  float n2 = texture2D(tNoise, vWorld.xz * 0.11 - vec2(0.0, uTime * 0.018)).r;
-  float n3 = texture2D(tNoise, vWorld.xz * 0.29).r;
-  vec2 warp = vec2(n1, n2) - 0.5;
-  uv += warp * 0.0055;
+  // Ripple distortion from a slow noise field. The texture carries three
+  // independent fields, so one tap gives a warp vector and a broad grain term.
+  vec3 n = texture2D(tNoise, vWorld.xz * 0.045 + vec2(uTime * 0.012, -uTime * 0.018)).rgb;
+  uv += (n.rg - 0.5) * 0.0065;
+  float grain = texture2D(tNoise, vWorld.xz * 0.29).g;
 
-  // Vertical smear: four taps stacked along V, like a wet-road streak.
-  vec3 refl = texture2D(tReflect, uv).rgb * 0.40;
-  refl += texture2D(tReflect, uv + vec2(0.0, 0.0034)).rgb * 0.24;
-  refl += texture2D(tReflect, uv + vec2(0.0, 0.0076)).rgb * 0.18;
-  refl += texture2D(tReflect, uv + vec2(0.0, 0.0130)).rgb * 0.11;
-  refl += texture2D(tReflect, uv + vec2(0.0, 0.0196)).rgb * 0.07;
+  // Vertical smear: three taps stacked along V, like a wet-road streak.
+  vec3 refl = texture2D(tReflect, uv).rgb * 0.50;
+  refl += texture2D(tReflect, uv + vec2(0.0, 0.0068)).rgb * 0.30;
+  refl += texture2D(tReflect, uv + vec2(0.0, 0.0160)).rgb * 0.20;
 
   // Puddles: broad blobs plus a fine damp sheen.
   float m = texture2D(tMask, vWorld.xz * 0.0055).r;
-  float m2 = texture2D(tMask, vWorld.xz * 0.021 + 0.37).r;
-  float mask = smoothstep(0.12, 0.52, m * 0.75 + m2 * 0.45);
+  float mask = smoothstep(0.12, 0.52, m * 0.75 + n.b * 0.45);
   // Even the "dry" tarmac is damp at night, so keep a floor rather than letting
   // the reflection switch off completely between puddles.
   mask = clamp(mask * 0.80 + 0.13, 0.0, 1.0) * uWetness;
   // Fine grain break-up stops the surface reading as a flawless mirror.
-  mask *= 0.72 + 0.28 * n3;
-
-  // Distance fade so the mirror never fights the fog.
-  float d = length(vWorld - uCamPos);
-  float fade = exp(-d * 0.0038);
-  fade *= smoothstep(1.0, 8.0, d);
+  mask *= 0.72 + 0.28 * grain;
 
   // Grazing angles reflect more.
   vec3 viewDir = normalize(uCamPos - vWorld);
@@ -78,8 +75,7 @@ void main() {
   // angles, which is where a wet street actually goes mirror-like.
   float amount = mask * (0.16 + 0.72 * fres) * fade * uIntensity;
 
-  vec3 col = refl * amount * 1.9;
-  gl_FragColor = vec4(col, clamp(amount, 0.0, 1.0));
+  gl_FragColor = vec4(refl * amount * 1.9, clamp(amount, 0.0, 1.0));
 }
 `;
 

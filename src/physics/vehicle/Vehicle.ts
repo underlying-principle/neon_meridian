@@ -149,6 +149,8 @@ export class Vehicle {
 
   // Assist / gameplay state.
   private handbrakeTimer = 0;
+  /** Whether continuous collision detection is on (see `step`). */
+  private ccdOn = false;
   private driftingHold = 0;
   private nitroTank = 1;
   private nitroActive = false;
@@ -197,7 +199,9 @@ export class Vehicle {
       // No linear damping: drag is modeled explicitly (aero). Hidden damping
       // here silently capped top speed.
       .setAngularDamping(0.05)
-      .setCcdEnabled(true);
+      // CCD is switched on by speed in step(): it costs a shape cast against
+      // every collider in the world, every step.
+      .setCcdEnabled(false);
     this.body = world.createRigidBody(bd);
 
     // Mass comes from setAdditionalMassProperties below (explicit CoM + inertia),
@@ -422,6 +426,16 @@ export class Vehicle {
     this.body.resetTorques(true);
     this.syncBodyTransform();
     this.readBodyVelocities();
+
+    // Continuous collision detection is a shape cast against every collider in
+    // the world, and at 120 Hz that was a third of the physics budget. It only
+    // matters once the car covers more ground per step than a bollard is thick:
+    // 30 m/s is a quarter of a metre per step.
+    const fast = this.linvel.lengthSq() > 900;
+    if (fast !== this.ccdOn) {
+      this.ccdOn = fast;
+      this.body.enableCcd(fast);
+    }
 
     // G-forces (HUD + drift scoring).
     this.t1.copy(this.linvel).sub(this.prevVel).divideScalar(dt);

@@ -12,6 +12,11 @@ export interface RawArrays {
   idx: Uint16Array | Uint32Array;
 }
 
+/** Box face selection for `MeshBuilder.box`, as a bit mask. */
+export const F = { ZP: 1, ZN: 2, XP: 4, XN: 8, YP: 16, YN: 32 } as const;
+/** Every face: the default for `box`. */
+export const F_ALL = 0;
+
 export class MeshBuilder {
   private pos: number[] = [];
   private nrm: number[] = [];
@@ -81,10 +86,17 @@ export class MeshBuilder {
     this.quad(a, b, c, d, [0, 0], [w / tileU, 0], [w / tileU, h / tileV], [0, h / tileV], color, normal);
   }
 
-  /** Axis-aligned box (optionally yaw-rotated) with world-scaled UVs. */
+    /**
+   * Axis-aligned box (optionally yaw-rotated) with world-scaled UVs.
+   *
+   * `faces` is a mask of `F` selecting which faces to emit. Kit geometry is
+   * mostly slabs bolted onto a wall — a sill, a sign box, a pier — and only
+   * three of a slab's six faces are ever seen. 0 emits every face (minus the
+   * bottom unless `skipBottom` is false).
+   */
   box(
     cx: number, cy: number, cz: number, sx: number, sy: number, sz: number,
-    rotY: number, color: THREE.Color, tile = 0, skipBottom = true,
+    rotY: number, color: THREE.Color, tile = 0, skipBottom = true, faces = F_ALL,
   ): void {
     const hx = sx / 2, hy = sy / 2, hz = sz / 2;
     const cos = Math.cos(rotY), sin = Math.sin(rotY);
@@ -93,29 +105,35 @@ export class MeshBuilder {
     );
     const tu = tile > 0 ? tile : Math.max(1, sx);
     const tv = tile > 0 ? tile : Math.max(1, sy);
+    const want = (bit: number) => faces === F_ALL || (faces & bit) !== 0;
+    type UV = [number, number];
+    const o: UV = [0, 0];
+    const w: UV = [sx / tu, 0], wt: UV = [sx / tu, sy / tv], t: UV = [0, sy / tv];
+    const d: UV = [sz / tu, 0], dt: UV = [sz / tu, sy / tv];
+    const ft: UV = [sx / tu, sz / tu], fb: UV = [0, sz / tu];
 
-    // +Z
-    this.quad(p(-hx, -hy, hz), p(hx, -hy, hz), p(hx, hy, hz), p(-hx, hy, hz),
-      [0, 0], [sx / tu, 0], [sx / tu, sy / tv], [0, sy / tv], color);
-    // -Z
-    this.quad(p(hx, -hy, -hz), p(-hx, -hy, -hz), p(-hx, hy, -hz), p(hx, hy, -hz),
-      [0, 0], [sx / tu, 0], [sx / tu, sy / tv], [0, sy / tv], color);
-    // +X
-    this.quad(p(hx, -hy, hz), p(hx, -hy, -hz), p(hx, hy, -hz), p(hx, hy, hz),
-      [0, 0], [sz / tu, 0], [sz / tu, sy / tv], [0, sy / tv], color);
-    // -X
-    this.quad(p(-hx, -hy, -hz), p(-hx, -hy, hz), p(-hx, hy, hz), p(-hx, hy, -hz),
-      [0, 0], [sz / tu, 0], [sz / tu, sy / tv], [0, sy / tv], color);
-    // +Y
-    this.quad(p(-hx, hy, hz), p(hx, hy, hz), p(hx, hy, -hz), p(-hx, hy, -hz),
-      [0, 0], [sx / tu, 0], [sx / tu, sz / tu], [0, sz / tu], color);
-    if (!skipBottom) {
-      this.quad(p(-hx, -hy, -hz), p(hx, -hy, -hz), p(hx, -hy, hz), p(-hx, -hy, hz),
-        [0, 0], [sx / tu, 0], [sx / tu, sz / tu], [0, sz / tu], color);
+    if (want(F.ZP)) {
+      this.quad(p(-hx, -hy, hz), p(hx, -hy, hz), p(hx, hy, hz), p(-hx, hy, hz), o, w, wt, t, color);
+    }
+    if (want(F.ZN)) {
+      this.quad(p(hx, -hy, -hz), p(-hx, -hy, -hz), p(-hx, hy, -hz), p(hx, hy, -hz), o, w, wt, t, color);
+    }
+    // The two ends are measured along depth, not width.
+    if (want(F.XP)) {
+      this.quad(p(hx, -hy, hz), p(hx, -hy, -hz), p(hx, hy, -hz), p(hx, hy, hz), o, d, dt, t, color);
+    }
+    if (want(F.XN)) {
+      this.quad(p(-hx, -hy, -hz), p(-hx, -hy, hz), p(-hx, hy, hz), p(-hx, hy, -hz), o, d, dt, t, color);
+    }
+    if (want(F.YP)) {
+      this.quad(p(-hx, hy, hz), p(hx, hy, hz), p(hx, hy, -hz), p(-hx, hy, -hz), o, w, ft, fb, color);
+    }
+    if (faces === F_ALL ? !skipBottom : want(F.YN)) {
+      this.quad(p(-hx, -hy, -hz), p(hx, -hy, -hz), p(hx, -hy, hz), p(-hx, -hy, hz), o, w, ft, fb, color);
     }
   }
 
-  /** Vertical cylinder (poles, bollards, tanks). */
+/** Vertical cylinder (poles, bollards, tanks). */
   cylinder(
     cx: number, cy: number, cz: number, r: number, h: number, seg: number,
     color: THREE.Color, capTop = true, rTop = r,

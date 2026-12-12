@@ -22,7 +22,8 @@ export interface CityMaterials {
   marking: THREE.MeshBasicMaterial;
   body: THREE.MeshStandardMaterial;
   facades: Record<FacadeKind, THREE.MeshStandardMaterial>;
-  storefront: THREE.MeshStandardMaterial;
+  /** Glazing in front of the interiors. */
+  shopGlass: THREE.MeshStandardMaterial;
   signs: THREE.MeshBasicMaterial;
   billboards: THREE.MeshBasicMaterial;
   propSolid: THREE.MeshStandardMaterial;
@@ -30,8 +31,45 @@ export interface CityMaterials {
   foliage: THREE.MeshStandardMaterial;
   pool: THREE.MeshBasicMaterial;
   glass: THREE.MeshStandardMaterial;
+  /** Additive haze in the light cone under each streetlamp. */
+  shaft: THREE.ShaderMaterial;
   dispose(): void;
 }
+
+const SHAFT_VERT = /* glsl */`
+  varying vec2 vUv;
+  varying vec3 vN;
+  varying vec3 vV;
+  varying vec3 vC;
+  void main() {
+    vUv = uv;
+    vN = normalMatrix * normal;
+    vC = color;
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    vV = -mv.xyz;
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+
+const SHAFT_FRAG = /* glsl */`
+  precision highp float;
+  varying vec2 vUv;
+  varying vec3 vN;
+  varying vec3 vV;
+  varying vec3 vC;
+  uniform float uDensity;
+  void main() {
+    // Looking through the middle of the cone there is the most lit haze along
+    // the ray; at the silhouette there is none. That is what makes a shell of
+    // quads read as a volume instead of a grey triangle.
+    float body = abs(dot(normalize(vN), normalize(vV)));
+    body *= body;
+    // v runs 0 at the lamp head to 1 on the ground.
+    float fall = smoothstep(0.0, 0.10, vUv.y) * pow(clamp(1.0 - vUv.y * 0.8, 0.0, 1.0), 2.2);
+    float fade = 1.0 - smoothstep(70.0, 170.0, length(vV));
+    gl_FragColor = vec4(vC * uDensity * body * fall * fade * 0.11, 1.0);
+  }
+`;
 
 /**
  * Road and pavement geometry carries world-space UVs measured in *tiles* of 7 m
@@ -66,12 +104,12 @@ export function createCityMaterials(tex: TextureBundle, envMap: THREE.Texture | 
     // Asphalt albedo is genuinely dark (~0.06 linear). The scan comes out of the
     // camera around 0.30, so it has to be pulled down or the road reads as poured
     // concrete under the HDRI.
-    color: 0x34383e,
+    color: 0x4a5058,
     envMap: env,
     // Deliberately low: the planar mirror pass below supplies the real street
     // reflection. Letting the material also mirror the HDRI at full strength gave
     // the road two reflections and turned it into wet sand.
-    envMapIntensity: 0.26,
+    envMapIntensity: 0.34,
   });
 
   const sidewalk = new THREE.MeshStandardMaterial({
@@ -114,7 +152,7 @@ export function createCityMaterials(tex: TextureBundle, envMap: THREE.Texture | 
     emissive: new THREE.Color(0xffffff),
     // Interior light is a real emitter: keep it high enough that the bloom pass
     // picks the lit windows out of the wall instead of merely brightening them.
-    emissiveIntensity: kind === 'glass' ? 1.45 : 1.30,
+    emissiveIntensity: kind === 'glass' ? 1.7 : 1.55,
     // The roughness map carries the material split per texel: masonry at ~0.85,
     // glazing at ~0.07. Driving `roughness` to 1 leaves the map unmodified.
     roughnessMap: tex.facades[kind].rough,
@@ -132,32 +170,33 @@ export function createCityMaterials(tex: TextureBundle, envMap: THREE.Texture | 
     glass: facadeMat('glass'),
   };
 
-  const storefront = new THREE.MeshStandardMaterial({
-    map: tex.storefront.map,
-    emissiveMap: tex.storefront.emissive,
-    emissive: new THREE.Color(0xffffff),
-    // Under 1.0 so the bloom pass glows the shop windows instead of flattening them.
-    emissiveIntensity: 1.55,
-    roughness: 0.22,
-    metalness: 0.35,
+  const shopGlass = new THREE.MeshStandardMaterial({
+    color: 0x0a1016,
+    roughness: 0.05,
+    metalness: 0.7,
     envMap: env,
-    envMapIntensity: 0.48,
+    envMapIntensity: 2.2,
+    transparent: true,
+    opacity: 0.17,
+    depthWrite: false,
   });
 
   const signs = new THREE.MeshBasicMaterial({
     map: tex.signs.map,
+    // Shop interiors ride in this batch with their own tint per quad.
+    vertexColors: true,
     toneMapped: false,
     side: THREE.DoubleSide,
     transparent: false,
   });
-  signs.color.setRGB(1.0, 1.0, 1.0);
+  signs.color.setRGB(1.55, 1.55, 1.55);
 
   const billboards = new THREE.MeshBasicMaterial({
     map: tex.billboards.map,
     toneMapped: false,
     side: THREE.DoubleSide,
   });
-  billboards.color.setRGB(0.92, 0.92, 0.92);
+  billboards.color.setRGB(1.45, 1.45, 1.45);
 
   const propSolid = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -204,12 +243,24 @@ export function createCityMaterials(tex: TextureBundle, envMap: THREE.Texture | 
     envMapIntensity: 1.05,
   });
 
+  const shaft = new THREE.ShaderMaterial({
+    vertexShader: SHAFT_VERT,
+    fragmentShader: SHAFT_FRAG,
+    uniforms: { uDensity: { value: 1 } },
+    vertexColors: true,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    fog: false,
+  });
+
   return {
-    road, sidewalk, marking, body, facades, storefront, signs, billboards,
-    propSolid, propEmissive, foliage, pool, glass,
+    road, sidewalk, marking, body, facades, shopGlass, signs, billboards,
+    propSolid, propEmissive, foliage, pool, glass, shaft,
     dispose() {
-      for (const m of [road, sidewalk, marking, body, storefront, signs, billboards,
-        propSolid, propEmissive, foliage, pool, glass, ...Object.values(facades)]) m.dispose();
+      for (const m of [road, sidewalk, marking, body, shopGlass, signs, billboards,
+        propSolid, propEmissive, foliage, pool, glass, shaft, ...Object.values(facades)]) m.dispose();
     },
   };
 }

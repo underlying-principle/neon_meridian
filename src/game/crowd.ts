@@ -23,7 +23,7 @@ import { Mulberry32 } from '../utils/rng.ts';
 import type { CityLayout, Road } from '../world/layout.ts';
 import { terrainY } from '../world/terrain.ts';
 
-const COUNT = 380;
+const COUNT = 240;
 /** Concurrent ragdolls allowed before the oldest is recycled. */
 const MAX_DOWN = 14;
 /** Seconds a body stays down before it is recycled. */
@@ -245,13 +245,13 @@ function buildFigure(): THREE.BufferGeometry {
       { y: HIP_Y, rx: 0.098, rz: 0.105, x },
       { y: 0.74, rx: 0.086, rz: 0.092, x },
       { y: 0.50, rx: 0.068, rz: 0.074, x },
-    ], 6, WHITE, part, T_PANTS);
+    ], 5, WHITE, part, T_PANTS);
     // Calf: swells then tapers into the ankle.
     f.tube([
       { y: 0.50, rx: 0.068, rz: 0.074, x },
       { y: 0.36, rx: 0.072, rz: 0.082, x },
       { y: 0.10, rx: 0.044, rz: 0.048, x },
-    ], 6, WHITE, part, T_PANTS);
+    ], 5, WHITE, part, T_PANTS);
     f.shoe(x, -0.035, part, SHOE_C);
   }
 
@@ -263,21 +263,21 @@ function buildFigure(): THREE.BufferGeometry {
     { y: 1.26, rx: 0.166, rz: 0.104 },
     { y: 1.38, rx: 0.186, rz: 0.106 },  // chest
     { y: 1.44, rx: 0.176, rz: 0.096 },
-  ], 8, WHITE, P_BODY, T_COAT);
+  ], 7, WHITE, P_BODY, T_COAT);
 
   // Shoulder caps: without these the arms appear to sprout from the chest.
   for (const sgn of [-1, 1]) {
-    f.blob(sgn * 0.176, 1.40, 0, 0.062, 0.056, 0.070, WHITE, P_BODY, T_COAT, 7, 4);
+    f.blob(sgn * 0.176, 1.40, 0, 0.062, 0.056, 0.070, WHITE, P_BODY, T_COAT, 6, 3);
   }
 
   // --- Neck and head ----------------------------------------------------
   f.tube([
     { y: 1.42, rx: 0.050, rz: 0.048 },
     { y: 1.50, rx: 0.046, rz: 0.045 },
-  ], 6, SKIN_C, P_BODY, T_SKIN);
-  f.blob(0, 1.585, 0.004, 0.084, 0.101, 0.090, SKIN_C, P_BODY, T_SKIN, 9, 6);
+  ], 5, SKIN_C, P_BODY, T_SKIN);
+  f.blob(0, 1.585, 0.004, 0.084, 0.101, 0.090, SKIN_C, P_BODY, T_SKIN, 7, 5);
   // Hair: a cap over the crown and the back of the skull.
-  f.blob(0, 1.596, 0.012, 0.089, 0.098, 0.094, HAIR_C, P_BODY, T_HAIR, 9, 4, Math.PI * 0.62);
+  f.blob(0, 1.596, 0.012, 0.089, 0.098, 0.094, HAIR_C, P_BODY, T_HAIR, 7, 3, Math.PI * 0.62);
 
   // --- Arms -------------------------------------------------------------
   for (const [sgn, part] of [[-1, P_ARM_L], [1, P_ARM_R]] as [number, number][]) {
@@ -288,15 +288,15 @@ function buildFigure(): THREE.BufferGeometry {
       { y: SHOULDER_Y, rx: 0.054, rz: 0.056, x: sgn * SHOULDER_X },
       { y: 1.28, rx: 0.049, rz: 0.051, x: xa },
       { y: 1.14, rx: 0.043, rz: 0.045, x: xa },
-    ], 6, WHITE, part, T_COAT);
+    ], 5, WHITE, part, T_COAT);
     // Forearm, in skin: rolled sleeves are the most common read at night.
     f.tube([
       { y: 1.14, rx: 0.043, rz: 0.045, x: xa },
       { y: 1.02, rx: 0.039, rz: 0.041, x: xa + sgn * 0.004 },
       { y: 0.90, rx: 0.032, rz: 0.034, x: xa + sgn * 0.006 },
-    ], 6, SKIN_C, part, T_SKIN);
+    ], 5, SKIN_C, part, T_SKIN);
     // Hand.
-    f.blob(xa + sgn * 0.006, 0.855, 0.004, 0.034, 0.050, 0.024, SKIN_C, part, T_SKIN, 6, 4);
+    f.blob(xa + sgn * 0.006, 0.855, 0.004, 0.034, 0.050, 0.024, SKIN_C, part, T_SKIN, 5, 3);
     void x;
   }
 

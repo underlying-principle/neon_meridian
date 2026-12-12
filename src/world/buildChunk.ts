@@ -7,16 +7,17 @@
  * cached without visual drift.
  */
 import * as THREE from 'three';
-import { MeshBuilder, C } from './builder.ts';
+import { MeshBuilder, C, F } from './builder.ts';
 import type { CityLayout, ChunkData, BuildingSpec, Massing, Road, PropSpec } from './layout.ts';
 import { laneOffset } from './layout.ts';
 import { CHUNK } from './layout.ts';
 import type { CityMaterials } from './materials.ts';
 import type { TextureBundle, SignMeta } from '../render/textures.ts';
 import { addProp } from './props.ts';
+import { buildShopfront, buildRoofKit, addLightCone } from './kit.ts';
 import { BREAKABLE } from './breakables.ts';
 import { towerSolids, towerLining, towerBands, towerEntrance } from './tower.ts';
-import { buildVehicleGeometry } from '../game/trafficMesh.ts';
+import { buildVehicleGeometry, VEHICLES } from '../game/trafficMesh.ts';
 import { Mulberry32 } from '../utils/rng.ts';
 import { REFLECT_LAYER } from '../render/reflection.ts';
 import { terrainY } from './terrain.ts';
@@ -120,6 +121,21 @@ const PARKED_TINTS = [
   0xc9a227, 0x7a4a2a, 0x2a2440, 0xd8dce4, 0x1a1e28,
 ];
 
+/**
+ * Footprint of each parked model, for the two-box stand-in. A chunk holds
+ * about seventy parked cars; at 250 triangles each they were the single largest
+ * thing in the frame, for objects that are dark shapes at the kerb.
+ */
+const PARKED_DIMS = PARKED_GEO.map((k) => {
+  const st = VEHICLES[k].stations;
+  const mid = st[Math.floor(st.length / 2)]!;
+  return {
+    len: st[st.length - 1]!.z - st[0]!.z,
+    halfW: Math.max(...st.map((s) => s.w)),
+    roof: mid.glass > 0 ? mid.y1 * 0.97 : mid.y1,
+  };
+});
+const PARKED_GLASS = new THREE.Color(0.05, 0.06, 0.08);
 const PAINT_WHITE = new THREE.Color(0.90, 0.91, 0.94);
 const PAINT_YELLOW = new THREE.Color(0.95, 0.68, 0.16);
 
@@ -191,7 +207,7 @@ function addLaneMarks(b: MeshBuilder, r: Road, a: number, c: number): void {
  * row reads as parked rather than as a train.
  */
 function addParkedCars(
-  b: MeshBuilder, r: Road, a: number, c: number, axis: 'x' | 'z', rng: Mulberry32,
+  b: MeshBuilder, lo: MeshBuilder, r: Road, a: number, c: number, axis: 'x' | 'z', rng: Mulberry32,
 ): void {
   if (r.parking <= 0.5) return;
   const offset = r.width / 2 - r.parking / 2 - 0.15;
@@ -217,6 +233,13 @@ function addParkedCars(
       tint.setHex(PARKED_TINTS[rng.nextInt(0, PARKED_TINTS.length - 1)]!);
       b.yOffset = 0;
       b.addTinted(geo, mat, tint);
+      // The stand-in the far chunks draw instead: body and greenhouse, same
+      // footprint and paint, so the swap at 70 m is a change of sharpness.
+      const d = PARKED_DIMS[gi]!;
+      lo.yOffset = posV.y;
+      lo.box(x, (0.22 + 0.9) / 2, z, d.halfW * 2, 0.9 - 0.22, d.len, yaw, tint);
+      lo.box(x, (0.9 + d.roof) / 2, z, d.halfW * 1.74, d.roof - 0.9, d.len * 0.5, yaw, PARKED_GLASS);
+      lo.yOffset = 0;
     }
   }
 }
@@ -459,12 +482,12 @@ function planCap(
 
 /** Box running the whole length of a wall, projecting `depth` out from it. */
 function wallBand(
-  b: MeshBuilder, wall: Wall, y: number, h: number, depth: number, color: THREE.Color,
+  b: MeshBuilder, wall: Wall, y: number, h: number, depth: number, color: THREE.Color, faces = 0,
 ): void {
   const rot = Math.atan2(wall.dz, wall.dx);
   const mx = (wall.ax + wall.bx) / 2 + wall.nx * (depth / 2);
   const mz = (wall.az + wall.bz) / 2 + wall.nz * (depth / 2);
-  b.box(mx, y, mz, wall.len + depth * 0.5, h, depth, rot, color, 2.5);
+  b.box(mx, y, mz, wall.len + depth * 0.5, h, depth, rot, color, 2.5, true, faces);
 }
 
 /**
@@ -506,9 +529,41 @@ function wallFins(
   }
 }
 
+/** One storey of the facade textures; sills and bays are placed on its lines. */
+const FLOOR_M = 3.3;
+
+/** Street furniture that is under a couple of metres and only drawn near the car. */
+const SMALL_PROPS = new Set([
+  'bollard', 'parking_meter', 'vending', 'bin', 'hydrant', 'bench', 'sign_small', 'planter',
+  'cone', 'scooter', 'crate', 'ac_unit', 'pipe',
+]);
+
+/**
+ * Window mullions on the bay lines of the street wall. The wall's texture runs
+ * from `u0` to `u0 + len / tile`, and a bay ends wherever that is a whole
+ * number, so the relief lands on the seams that are already painted there.
+ */
+function wallMullions(
+  b: MeshBuilder, wall: Wall, u0: number, tileW: number, y0: number, y1: number, color: THREE.Color,
+): void {
+  const rot = Math.atan2(wall.dz, wall.dx);
+  const depth = 0.13;
+  const cy = (y0 + y1) / 2;
+  const first = Math.ceil(u0 + 0.02), last = Math.floor(u0 + wall.len / tileW - 0.02);
+  for (let k = first; k <= last; k++) {
+    const t = (k - u0) * tileW;
+    if (t < 0.3 || t > wall.len - 0.3) continue;
+    b.box(
+      wall.ax + wall.dx * t + wall.nx * (depth / 2), cy,
+      wall.az + wall.dz * t + wall.nz * (depth / 2),
+      0.13, y1 - y0, depth, rot, color, 3, true, F.ZN | F.XP | F.XN,
+    );
+  }
+}
+
 /** Balcony slabs with railings, one per floor, on the street wall. */
 function wallBalconies(
-  b: MeshBuilder, wall: Wall, y0: number, y1: number, floorH: number, color: THREE.Color,
+  b: MeshBuilder, wall: Wall, y0: number, y1: number, color: THREE.Color,
 ): void {
   const rot = Math.atan2(wall.dz, wall.dx);
   const depth = 1.1;
@@ -516,16 +571,21 @@ function wallBalconies(
   const mx = (wall.ax + wall.bx) / 2 + wall.nx * (depth / 2);
   const mz = (wall.az + wall.bz) / 2 + wall.nz * (depth / 2);
   const rail = new THREE.Color(0x14161b);
-  for (let y = y0 + floorH; y < y1 - 1.4; y += floorH) {
+  // One slab per floor line of the facade texture, not a row that drifts
+  // against it; the rails are a top bar and a low panel, so light gets through.
+  for (let fy = Math.floor(y0 / FLOOR_M) + 1; fy * FLOOR_M < y1 - 1.4; fy++) {
+    const y = fy * FLOOR_M - 0.02;
     b.box(mx, y, mz, wdt, 0.16, depth, rot, color, 2);
-    b.box(mx + wall.nx * (depth / 2 - 0.05), y + 0.5, mz + wall.nz * (depth / 2 - 0.05),
-      wdt, 0.9, 0.07, rot, rail, 2);
+    b.box(mx + wall.nx * (depth / 2 - 0.05), y + 1.0, mz + wall.nz * (depth / 2 - 0.05),
+      wdt, 0.05, 0.07, rot, rail, 2);
+    b.box(mx + wall.nx * (depth / 2 - 0.05), y + 0.3, mz + wall.nz * (depth / 2 - 0.05),
+      wdt, 0.42, 0.05, rot, rail, 2);
   }
 }
 
-/** Projecting bay windows on alternating floors. */
+/** Projecting bay windows on alternate floors, each centred on its window row. */
 function wallBays(
-  b: MeshBuilder, wall: Wall, y0: number, y1: number, floorH: number,
+  b: MeshBuilder, wall: Wall, y0: number, y1: number,
 ): void {
   const rot = Math.atan2(wall.dz, wall.dx);
   const depth = 0.85;
@@ -533,8 +593,10 @@ function wallBays(
   const mx = (wall.ax + wall.bx) / 2 + wall.nx * (depth / 2);
   const mz = (wall.az + wall.bz) / 2 + wall.nz * (depth / 2);
   const frame = new THREE.Color(0x2b2f38);
-  for (let y = y0 + floorH * 0.6; y < y1 - floorH; y += floorH * 2) {
-    b.box(mx, y + floorH * 0.5, mz, wdt, floorH * 0.86, depth, rot, frame, 2);
+  for (let fy = Math.floor(y0 / FLOOR_M) + 1; fy * FLOOR_M + 2.9 < y1; fy += 2) {
+    const y = fy * FLOOR_M;
+    b.box(mx, y + 1.8, mz, wdt, 2.1, depth, rot, frame, 2);
+    b.box(mx, y + 0.68, mz, wdt + 0.12, 0.1, depth + 0.1, rot, C.concrete, 2);
   }
 }
 
@@ -566,9 +628,10 @@ function addSignBoard(
     const cx = spec.x + side * spec.w * 0.33;
     const cz = zWall + out * depth * 0.55;
     const hx = 0.09, hz = depth / 2;
-    // Two faces (both sides of the board) + dark rim.
+    // Two faces (both sides of the board) + dark rim. Each face is lit from its
+    // own side, so the lettering runs left-to-right on both.
     b.quad(V(cx - hx, y0, cz + hz), V(cx - hx, y0, cz - hz), V(cx - hx, y1, cz - hz), V(cx - hx, y1, cz + hz),
-      [u0, v0], [u1, v0], [u1, v1], [u0, v1], tint, V(-1, 0, 0));
+      [u1, v0], [u0, v0], [u0, v1], [u1, v1], tint, V(-1, 0, 0));
     b.quad(V(cx + hx, y0, cz - hz), V(cx + hx, y0, cz + hz), V(cx + hx, y1, cz + hz), V(cx + hx, y1, cz - hz),
       [u1, v0], [u0, v0], [u0, v1], [u1, v1], tint, V(1, 0, 0));
     // Bracket.
@@ -582,7 +645,7 @@ function addSignBoard(
     b.quad(V(cx - hx, y0, cz + hz), V(cx + hx, y0, cz + hz), V(cx + hx, y1, cz + hz), V(cx - hx, y1, cz + hz),
       [u0, v0], [u1, v0], [u1, v1], [u0, v1], tint, V(0, 0, 1));
     b.quad(V(cx + hx, y0, cz - hz), V(cx - hx, y0, cz - hz), V(cx - hx, y1, cz - hz), V(cx + hx, y1, cz - hz),
-      [u1, v0], [u0, v0], [u0, v1], [u1, v1], tint, V(0, 0, -1));
+      [u0, v0], [u1, v0], [u1, v1], [u0, v1], tint, V(0, 0, -1));
     b.box(xWall + out * 0.18, (y0 + y1) / 2, cz, 0.5, 0.1, 0.1, 0, C.metalDark);
   }
 }
@@ -681,17 +744,20 @@ function wallPlaneQuad(
 function buildBuilding(
   spec: BuildingSpec,
   body: MeshBuilder,
+  near: MeshBuilder,
   facades: Record<string, MeshBuilder>,
-  storefront: MeshBuilder,
+  interior: MeshBuilder,
+  glass: MeshBuilder,
   signs: MeshBuilder,
-  billboards: MeshBuilder,
   emissive: MeshBuilder,
   tex: TextureBundle,
 ): void {
   const rng = new Mulberry32(spec.id * 2654435761 + 12345);
   const fb = facades[spec.facade]!;
   const ft = tex.facades[spec.facade];
-  const vOff = ((spec.id * 0.61) % 1) * 3;
+  // Start on a floor slab, not in the middle of a storey: the ground floor of
+  // the texture has to sit exactly between the pavement and the first sill.
+  const vOff = Math.floor(((spec.id * 0.61) % 1) * 6) / 6;
   const frontLen = spec.face < 2 ? spec.w : spec.d;
   const alongAt = (off: number) => (spec.face < 2 ? spec.x + off : spec.z + off);
 
@@ -711,8 +777,21 @@ function buildBuilding(
 
   const bands = buildingBands(spec);
   // UV cursor runs continuously around the ring so window bays never restart
-  // mid-facade at a corner.
+  // mid-facade at a corner, and it is chosen so the street wall's bays start
+  // exactly on a seam: the mullions below are placed on those seams.
   let u = ((spec.id * 0.37) % 1) * 3;
+  const base0 = bands[0]!;
+  const baseStreet = streetWall(
+    planWalls(WALLS_A, base0.plan, spec.x, spec.z, base0.w, base0.d, chamfer), streetNX, streetNZ,
+  );
+  if (baseStreet) {
+    let before = 0;
+    for (const w of WALLS_A) {
+      if (w === baseStreet) break;
+      before += w.len;
+    }
+    u = Math.round(u + before / ft.tileW) - before / ft.tileW;
+  }
   let prevWalls: Wall[] | null = null;
   let prevBand: Band | null = null;
 
@@ -731,19 +810,35 @@ function buildBuilding(
     const v0 = vOff + y0 / ft.tileH;
     const v1 = vOff + y1 / ft.tileH;
     let uu = u;
+    let streetU0 = 0;
     for (const w of walls) {
       const u1 = uu + w.len / ft.tileW;
+      if (w === street) streetU0 = uu;
       wallFacade(fb, w, y0, y1, uu, u1, v0, v1);
       uu = u1;
     }
     u = uu;
+
+    // ---- Relief on the lower floors ----------------------------------------
+    // Where the camera actually is: a sill ledge on every floor slab and a
+    // mullion on every bay seam of the first few storeys of the street wall.
+    if (street && band.plan === 'rect') {
+      const reliefTop = Math.min(y1, y0 + FLOOR_M * 6);
+      for (let fy = Math.max(1, Math.ceil((y0 + 0.2) / FLOOR_M)); fy * FLOOR_M < y1 - 0.4; fy++) {
+        if (fy * FLOOR_M > reliefTop) break;
+        wallBand(near, street, fy * FLOOR_M - 0.08, 0.14, 0.17, C.concrete, F.ZN | F.YP | F.YN);
+      }
+      if (!spec.detail.fins && bi === 0 && reliefTop - Math.max(y0, FLOOR_M) > FLOOR_M) {
+        wallMullions(near, street, streetU0, ft.tileW, Math.max(y0, FLOOR_M + 0.1), reliefTop, C.concrete);
+      }
+    }
 
     // ---- Setback ledge + terrace railing ----------------------------------
     if (prevBand && prevWalls && (band.w < prevBand.w - 0.06 || band.d < prevBand.d - 0.06)) {
       for (const w of prevWalls) {
         wallBand(body, w, y0 - 0.16, 0.32, 0.55, C.concreteDark);
         if (spec.detail.terrace) {
-          wallBand(body, w, y0 + 0.42, 0.78, 0.09, C.metalDark);
+          wallBand(near, w, y0 + 0.42, 0.78, 0.09, C.metalDark);
         }
       }
     }
@@ -752,7 +847,7 @@ function buildBuilding(
     planCap(body, walls, spec.x, spec.z, y1, C.concreteDark);
     const parH = isTop ? 0.52 : 0.34;
     for (const w of walls) {
-      wallBand(body, w, y1 + parH / 2, parH, 0.26, C.concreteDark);
+      wallBand(isTop ? body : near, w, y1 + parH / 2, parH, 0.26, C.concreteDark);
     }
 
     // ---- Projecting detail ------------------------------------------------
@@ -760,13 +855,13 @@ function buildBuilding(
       for (const w of walls) wallBand(body, w, y1 - 0.42, 0.46, 0.55, C.concrete);
     }
     if (spec.detail.fins && band.h > 8 && street && street.len > 5) {
-      wallFins(body, street, y0 + 0.5, y1 - 0.8, 3.4, C.concrete);
+      wallFins(near, street, y0 + 0.5, y1 - 0.8, 3.4, C.concrete);
     }
     if (spec.detail.balconies && band.h > 4 && band.plan !== 'round' && street && street.len > 4) {
-      wallBalconies(body, street, y0, y1, 3.05, C.concrete);
+      wallBalconies(near, street, y0, y1, C.concrete);
     }
     if (spec.detail.bay && band.h > 6 && band.plan === 'rect' && street && street.len > 5) {
-      wallBays(body, street, y0, y1, 3.15);
+      wallBays(near, street, y0, y1);
     }
 
     // ---- Architectural neon ----------------------------------------------
@@ -793,101 +888,10 @@ function buildBuilding(
   }
 
   // ---- Street-level shopfront on the facing side --------------------------
+  // Shop units with real rooms behind the glass, sign boxes with legible
+  // lettering, awnings and street counters (see kit.ts).
   if (spec.storefront) {
-    const h = 3.35;
-    const out = 0.07;
-    let width = 0, uRepeat = 1;
-    if (spec.face === 0 || spec.face === 1) {
-      width = streetSpan;
-      uRepeat = width / 26;
-      const z = spec.face === 0 ? spec.z - spec.d / 2 - out : spec.z + spec.d / 2 + out;
-      if (spec.face === 0) {
-        storefront.quad(V(spec.x + width / 2, 0, z), V(spec.x - width / 2, 0, z),
-          V(spec.x - width / 2, h, z), V(spec.x + width / 2, h, z),
-          [uRepeat, 0], [0, 0], [0, 1], [uRepeat, 1], undefined, V(0, 0, -1));
-      } else {
-        storefront.quad(V(spec.x - width / 2, 0, z), V(spec.x + width / 2, 0, z),
-          V(spec.x + width / 2, h, z), V(spec.x - width / 2, h, z),
-          [0, 0], [uRepeat, 0], [uRepeat, 1], [0, 1], undefined, V(0, 0, 1));
-      }
-    } else {
-      width = streetSpan;
-      uRepeat = width / 26;
-      const x = spec.face === 2 ? spec.x - spec.w / 2 - out : spec.x + spec.w / 2 + out;
-      if (spec.face === 2) {
-        storefront.quad(V(x, 0, spec.z - width / 2), V(x, 0, spec.z + width / 2),
-          V(x, h, spec.z + width / 2), V(x, h, spec.z - width / 2),
-          [0, 0], [uRepeat, 0], [uRepeat, 1], [0, 1], undefined, V(-1, 0, 0));
-      } else {
-        storefront.quad(V(x, 0, spec.z + width / 2), V(x, 0, spec.z - width / 2),
-          V(x, h, spec.z - width / 2), V(x, h, spec.z + width / 2),
-          [uRepeat, 0], [0, 0], [0, 1], [uRepeat, 1], undefined, V(1, 0, 0));
-      }
-    }
-  }
-
-  // Fabric awning over the shopfront: gives the street real depth.
-  if (spec.storefront) {
-    const aw = Math.min(streetSpan * 0.86, 9);
-    const out = 1.35;
-    const y = 3.25;
-    if (spec.face === 0 || spec.face === 1) {
-      const sgn = spec.face === 0 ? -1 : 1;
-      const z0 = spec.z + sgn * (spec.d / 2);
-      const z1 = spec.z + sgn * (spec.d / 2 + out);
-      body.quad(V(spec.x - aw / 2, y, z0), V(spec.x + aw / 2, y, z0),
-        V(spec.x + aw / 2, y - 0.55, z1), V(spec.x - aw / 2, y - 0.55, z1),
-        [0, 0], [1, 0], [1, 1], [0, 1], new THREE.Color(0x1a1418), V(0, 0.6, sgn * 0.8));
-      body.box(spec.x, y - 0.62, z1 - sgn * 0.02, aw, 0.06, 0.06, 0, C.metalDark);
-    } else {
-      const sgn = spec.face === 2 ? -1 : 1;
-      const x0 = spec.x + sgn * (spec.w / 2);
-      const x1 = spec.x + sgn * (spec.w / 2 + out);
-      body.quad(V(x0, y, spec.z + aw / 2), V(x0, y, spec.z - aw / 2),
-        V(x1, y - 0.55, spec.z - aw / 2), V(x1, y - 0.55, spec.z + aw / 2),
-        [0, 0], [1, 0], [1, 1], [0, 1], new THREE.Color(0x1a1418), V(sgn * 0.8, 0.6, 0));
-      body.box(x1 - sgn * 0.02, y - 0.62, spec.z, 0.06, 0.06, aw, 0, C.metalDark);
-    }
-  }
-
-  // Horizontal sign band above the shopfront (the dense Hong-Kong-style stack).
-  if (spec.storefront) {
-    const bandW = Math.min(streetSpan * 0.72, 6.5);
-    const bandH = 1.5;
-    const y0 = 3.55;
-    const { u0, u1, v0, v1 } = cellUV(tex.billboards, rng.nextInt(0, 3), rng.nextInt(0, 1));
-    if (spec.face === 0 || spec.face === 1) {
-      const out = spec.face === 0 ? -1 : 1;
-      const z = spec.z + out * (spec.d / 2 + 0.35);
-      const cx = spec.x + (rng.nextFloat() - 0.5) * streetSpan * 0.4;
-      billboards.quad(
-        V(cx - bandW / 2, y0, z), V(cx + bandW / 2, y0, z),
-        V(cx + bandW / 2, y0 + bandH, z), V(cx - bandW / 2, y0 + bandH, z),
-        [u0, v0], [u1, v0], [u1, v1], [u0, v1], new THREE.Color(1.15, 1.15, 1.15), V(0, 0, out),
-      );
-    } else {
-      const out = spec.face === 2 ? -1 : 1;
-      const x = spec.x + out * (spec.w / 2 + 0.35);
-      const cz = spec.z + (rng.nextFloat() - 0.5) * streetSpan * 0.4;
-      billboards.quad(
-        V(x, y0, cz - bandW / 2), V(x, y0, cz + bandW / 2),
-        V(x, y0 + bandH, cz + bandW / 2), V(x, y0 + bandH, cz - bandW / 2),
-        [u0, v0], [u1, v0], [u1, v1], [u0, v1], new THREE.Color(1.15, 1.15, 1.15), V(out, 0, 0),
-      );
-    }
-  }
-
-  // Continuous neon fascia above the shopfront. This is the single biggest
-  // contributor to the lit-canyon look: it runs the full frontage on both sides of
-  // every road at eye level, so the street always has a coloured ribbon leading
-  // the eye into the distance.
-  if (spec.storefront) {
-    const t = NEON_STRIPS[rng.nextInt(0, NEON_STRIPS.length - 1)]!;
-    wallPlaneQuad(emissive, spec, alongAt(0), 3.95, 0.26, streetSpan - 0.8,
-      new THREE.Color(t[0], t[1], t[2]), 0.30);
-    // Thin under-shelf line so the shopfront glass reads as backlit.
-    wallPlaneQuad(emissive, spec, alongAt(0), 0.28, 0.10, streetSpan - 1.4,
-      new THREE.Color(t[0] * 0.7, t[1] * 0.7, t[2] * 0.7), 0.26);
+    buildShopfront(spec, { body: near, interior, glass, signs, emissive }, rng, tex.fascia ?? tex.billboards, tex.billboards);
   }
 
   // ---- Signage ------------------------------------------------------------
@@ -896,18 +900,18 @@ function buildBuilding(
   }
   // Large flush panels on the frontage wall — visible at glancing angles, so they
   // carry the colour when you are driving down the street rather than across it.
+  // Sized to the billboard cell's 2:1, so the lettering keeps its proportions.
   const wallSigns = spec.district === 'oldtown' ? rng.nextInt(2, 4) : rng.nextInt(1, 3);
   for (let i = 0; i < wallSigns; i++) {
-    // Kept small: a sign atlas cell stretched over seven metres reads as a flat
-    // coloured slab, not as lettering.
-    const sw = Math.min(streetSpan * (0.20 + rng.nextFloat() * 0.26), 4.4);
-    const sh = sw * (0.34 + rng.nextFloat() * 0.26);
-    const sy = 5.2 + rng.nextFloat() * Math.max(1, Math.min(spec.h - sh - 7, 34));
+    const sw = Math.min(streetSpan * (0.20 + rng.nextFloat() * 0.22), 4.6);
+    const sh = sw * 0.5;
+    const sy = FLOOR_M + 1.0 + rng.nextFloat() * Math.max(1, Math.min(spec.h - sh - 7, 34));
     const off = (rng.nextFloat() - 0.5) * Math.max(0, streetSpan - sw - 0.6);
-    addWallSign(signs, tex.signs, spec, alongAt(off), sy, sw, sh, rng.nextInt(0, 15));
-    // Emissive halo behind the panel so it bleeds light onto the masonry.
-    wallPlaneQuad(emissive, spec, alongAt(off), sy - 0.12, sh + 0.24, sw + 0.3,
+    // A halo on the masonry, then the housing, then the lit panel.
+    wallPlaneQuad(emissive, spec, alongAt(off), sy - 0.5, sh + 1.0, sw + 1.0,
       new THREE.Color(0.30, 0.24, 0.34), 0.05);
+    wallPlaneQuad(body, spec, alongAt(off), sy - 0.12, sh + 0.24, sw + 0.3, new THREE.Color(0x14161c), 0.09);
+    addWallSign(signs, tex.billboards, spec, alongAt(off), sy, sw, sh, rng.nextInt(0, 7));
   }
   // A second board around the corner for busy blocks.
   if (spec.district === 'oldtown' && rng.nextBool(0.55)) {
@@ -916,40 +920,50 @@ function buildBuilding(
       3.2 + rng.nextFloat() * 6, 3 + rng.nextFloat() * 3, rng.nextInt(0, 15), 1.2);
   }
 
-  // ---- Roof clutter -------------------------------------------------------
-  const roofY = spec.h;
-  for (let i = 0; i < spec.roof.ac; i++) {
-    const ax = spec.x + (rng.nextFloat() - 0.5) * (spec.w - 3);
-    const az = spec.z + (rng.nextFloat() - 0.5) * (spec.d - 3);
-    body.box(ax, roofY + 0.45, az, 1.3, 0.9, 1.0, rng.nextFloat() * 3, new THREE.Color(0x3d4048));
-    body.box(ax, roofY + 0.95, az, 1.34, 0.1, 1.04, 0, C.metalDark);
-  }
-  if (spec.roof.tank) {
-    const tx = spec.x + (rng.nextFloat() - 0.5) * (spec.w - 5);
-    const tz = spec.z + (rng.nextFloat() - 0.5) * (spec.d - 5);
-    body.cylinder(tx, roofY, tz, 1.5, 2.4, 10, new THREE.Color(0x2a2d33));
-    body.cylinder(tx, roofY + 2.4, tz, 1.55, 0.18, 10, C.metalDark);
+  // ---- Roof ---------------------------------------------------------------
+  // Everything stands on the actual top plate, so it stays put when the crown
+  // is smaller than the base.
+  const top = bands[bands.length - 1]!;
+  const roofY = top.y + top.h;
+  const roofKit = { body: near, interior, glass, signs, emissive };
+  buildRoofKit(spec, roofKit, rng, top);
+  const inX = Math.max(0.5, top.w / 2 - 2), inZ = Math.max(0.5, top.d / 2 - 2);
+  const spot = (): [number, number] => [
+    spec.x + (rng.nextFloat() - 0.5) * 2 * inX, spec.z + (rng.nextFloat() - 0.5) * 2 * inZ,
+  ];
+  if (spec.roof.tank && top.plan === 'rect') {
+    const [tx, tz] = spot();
+    body.cylinder(tx, roofY, tz, 1.4, 0.4, 10, C.metalDark);
+    body.cylinder(tx, roofY + 0.3, tz, 1.5, 2.4, 12, new THREE.Color(0x34383f));
+    body.cylinder(tx, roofY + 2.7, tz, 1.55, 0.18, 12, C.metalDark);
   }
   if (spec.roof.antenna) {
-    const tx = spec.x + (rng.nextFloat() - 0.5) * (spec.w - 2);
-    const tz = spec.z + (rng.nextFloat() - 0.5) * (spec.d - 2);
-    body.cylinder(tx, roofY, tz, 0.09, 6 + rng.nextFloat() * 9, 5, C.metal);
+    const [tx, tz] = spot();
+    const ah = 6 + rng.nextFloat() * 9;
+    // A mast that tapers, with ring flanges, and the beacon on top of it rather
+    // than floating beside it.
+    body.cylinder(tx, roofY, tz, 0.24, 0.5, 6, C.metalDark);
+    body.cylinder(tx, roofY + 0.4, tz, 0.1, ah, 5, C.metal, true, 0.04);
+    for (let i = 1; i <= 3; i++) body.cylinder(tx, roofY + (ah * i) / 4, tz, 0.3, 0.05, 6, C.metalDark);
     if (spec.roof.beacon) {
-      emissive.groundQuad(tx, tz, 0.5, 0.5, roofY + 7, new THREE.Color(3.0, 0.2, 0.2));
+      emissive.box(tx, roofY + 0.4 + ah + 0.16, tz, 0.3, 0.3, 0.3, 0, new THREE.Color(3.0, 0.2, 0.2));
     }
   }
-  if (spec.roof.billboard && spec.h > 18) {
+  if (spec.roof.billboard && spec.h > 18 && top.plan === 'rect') {
     const { u0, u1, v0, v1 } = cellUV(tex.billboards, rng.nextInt(0, 3), rng.nextInt(0, 1));
-    const bw = Math.min(spec.w * 0.75, 9), bh = bw * 0.42;
-    const bx = spec.x, bz = spec.z + (rng.nextBool() ? 1 : -1) * (spec.d / 2 - 1.5);
-    const y0 = roofY + 2.2;
-    body.box(bx, y0 - 1.1, bz, 0.25, 2.2, 0.25, 0, C.metalDark);
-    body.box(bx + bw * 0.4, y0 - 1.1, bz, 0.2, 2.2, 0.2, 0, C.metalDark);
-    body.box(bx - bw * 0.4, y0 - 1.1, bz, 0.2, 2.2, 0.2, 0, C.metalDark);
-    billboards.quad(
+    const bw = Math.min(top.w * 0.72, 9), bh = bw * 0.5;
+    const bx = spec.x, bz = spec.z + (rng.nextBool() ? 1 : -1) * (top.d / 2 - 1.3);
+    const side = bz > spec.z ? 1 : -1;
+    const y0 = roofY + 1.7;
+    body.box(bx, y0 - 0.85, bz, 0.25, 1.7, 0.25, 0, C.metalDark);
+    body.box(bx + bw * 0.4, y0 - 0.85, bz, 0.2, 1.7, 0.2, 0, C.metalDark);
+    body.box(bx - bw * 0.4, y0 - 0.85, bz, 0.2, 1.7, 0.2, 0, C.metalDark);
+    // Dark backing so the panel is not a sheet of glass from behind.
+    body.box(bx, y0 + bh / 2, bz - side * 0.06, bw, bh, 0.1, 0, new THREE.Color(0x101216));
+    signs.quad(
       V(bx - bw / 2, y0, bz), V(bx + bw / 2, y0, bz),
       V(bx + bw / 2, y0 + bh, bz), V(bx - bw / 2, y0 + bh, bz),
-      [u0, v0], [u1, v0], [u1, v1], [u0, v1], new THREE.Color(1.2, 1.2, 1.2), V(0, 0, 1),
+      [u0, v0], [u1, v0], [u1, v1], [u0, v1], undefined, V(0, 0, side),
     );
   }
 }
@@ -989,13 +1003,17 @@ export function* buildChunkSteps(
     office: new MeshBuilder(), residential: new MeshBuilder(),
     industrial: new MeshBuilder(), glass: new MeshBuilder(),
   };
-  const storeB = new MeshBuilder();
+  const glassB = new MeshBuilder();
   const signB = new MeshBuilder();
-  const billB = new MeshBuilder();
   const propSolid = new MeshBuilder();
   const propEmissive = new MeshBuilder();
   const propFoliage = new MeshBuilder();
+  const bodyNearB = new MeshBuilder();
+  const propSmallB = new MeshBuilder();
+  const parkedB = new MeshBuilder();
+  const parkedLoB = new MeshBuilder();
   const poolB = new MeshBuilder();
+  const shaftB = new MeshBuilder();
 
   // ---- Roads --------------------------------------------------------------
   const vRoads = layout.roads.filter((r) => r.axis === 'z' && r.coord > bx0 - 14 && r.coord < bx1 + 14);
@@ -1009,7 +1027,7 @@ export function* buildChunkSteps(
     for (const [z0, z1] of outsideGaps(bz0, bz1, marksGaps)) {
       addLaneMarks(markB, r, z0, z1);
       addMedian(bodyB, walkB, r, z0, z1, 'z');
-      addParkedCars(propSolid, r, z0, z1, 'z', rng);
+      addParkedCars(parkedB, parkedLoB, r, z0, z1, 'z', rng);
     }
     const gaps: [number, number][] = hRoads.map((h) => [h.coord - h.width / 2 - h.sidewalk, h.coord + h.width / 2 + h.sidewalk]);
     for (const s of [-1, 1]) {
@@ -1031,7 +1049,7 @@ export function* buildChunkSteps(
       addAsphalt(roadB, x0, r.coord - r.width / 2, x1, r.coord + r.width / 2, 0.002);
       addLaneMarks(markB, r, x0, x1);
       addMedian(bodyB, walkB, r, x0, x1, 'x');
-      addParkedCars(propSolid, r, x0, x1, 'x', rng);
+      addParkedCars(parkedB, parkedLoB, r, x0, x1, 'x', rng);
     }
     const vGapsWalk: [number, number][] = vRoads.map((v) => [v.coord - v.width / 2 - v.sidewalk, v.coord + v.width / 2 + v.sidewalk]);
     for (const s of [-1, 1]) {
@@ -1063,13 +1081,13 @@ export function* buildChunkSteps(
   // Each building is authored in local ground space, so its builders are lifted to
   // the footprint's terrain height for the duration of the build.
   const buildingBuilders = [
-    bodyB, storeB, signB, billB, propEmissive,
+    bodyB, bodyNearB, glassB, signB, propEmissive,
     facadeB.office!, facadeB.residential!, facadeB.industrial!, facadeB.glass!,
   ];
   let bDone = 0;
   for (const b of chunk.buildings) {
     for (const mb of buildingBuilders) mb.yOffset = b.baseY;
-    buildBuilding(b, bodyB, facadeB, storeB, signB, billB, propEmissive, tex);
+    buildBuilding(b, bodyB, bodyNearB, facadeB, signB, glassB, signB, propEmissive, tex);
     for (const mb of buildingBuilders) mb.yOffset = 0;
     if ((++bDone & 3) === 0) yield;
   }
@@ -1091,11 +1109,12 @@ export function* buildChunkSteps(
       if ((++pDone % 30) === 0) yield;
       continue;
     }
-    propSolid.yOffset = py;
+    const propB = SMALL_PROPS.has(p.type) ? propSmallB : propSolid;
+    propB.yOffset = py;
     propEmissive.yOffset = py;
     propFoliage.yOffset = py;
-    const c = addProp(propSolid, propEmissive, propFoliage, p, rng.nextInt(0, 9999));
-    propSolid.yOffset = 0;
+    const c = addProp(propB, propEmissive, propFoliage, p, rng.nextInt(0, 9999));
+    propB.yOffset = 0;
     propEmissive.yOffset = 0;
     propFoliage.yOffset = 0;
     if ((++pDone % 30) === 0) yield;
@@ -1103,12 +1122,20 @@ export function* buildChunkSteps(
       // Warm pool of light under each lamp, plus a wide spill on the tarmac.
       poolColor.copy(c);
       const lampOffset = p.type === 'streetlight' ? 1.95 * p.scale : 0;
-      const lx = p.x - Math.sin(p.rot) * lampOffset;
+      // The head sits at local -Z of the prop, i.e. +sin along X and -cos along Z.
+      const lx = p.x + Math.sin(p.rot) * lampOffset;
       const lz = p.z - Math.cos(p.rot) * lampOffset;
       poolB.terrainQuad(lx, lz, 18, 18, 0.03, TY,
         { cell: 9, uv: 'unit', color: poolColor.clone().multiplyScalar(0.30) });
       poolB.terrainQuad(lx, lz, 7.5, 7.5, 0.032, TY,
         { cell: 7, uv: 'unit', color: poolColor.clone().multiplyScalar(0.34) });
+      if (p.type === 'streetlight') {
+        // The haze in the cone under the head: what makes the lamp read as a
+        // light rather than a glowing box on a stick.
+        shaftB.yOffset = py;
+        addLightCone(shaftB, lx, lz, 7.4 * p.scale, 3.4 * p.scale, poolColor);
+        shaftB.yOffset = 0;
+      }
     }
   }
 
@@ -1143,9 +1170,9 @@ export function* buildChunkSteps(
       for (let i = 0; i < 7; i++) {
         const y = 26 + i * 16;
         const r = 9.5 - i * 0.5;
-        propEmissive.cylinder(lm.x, y, lm.z, r + 0.15, 0.35, 12, new THREE.Color(0.5, 1.7, 2.2));
+        propEmissive.cylinder(lm.x, y, lm.z, r + 0.15, 0.35, 12, new THREE.Color(0.5, 1.7, 2.2), false);
       }
-      propEmissive.groundQuad(lm.x, lm.z, 3, 3, 254, new THREE.Color(3, 0.3, 0.3));
+      propEmissive.box(lm.x, 252.4, lm.z, 0.9, 0.7, 0.9, 0, new THREE.Color(3, 0.3, 0.3));
       poolB.terrainQuad(lm.x, lm.z, 60, 60, 0.05, TY,
         { cell: 10, uv: 'unit', color: new THREE.Color(0.16, 0.10, 0.22) });
     } else if (lm.type === 'arch') {
@@ -1183,7 +1210,7 @@ export function* buildChunkSteps(
           // it. The tile size matches a storey so the windows line up with the
           // floors the car can drive on.
           facadeB.office!.box(lm.x + b.cx, b.cy, lm.z + b.cz, b.sx, b.sy, b.sz, 0,
-            new THREE.Color(1, 1, 1), 1.6);
+            new THREE.Color(1, 1, 1), 20.4);
         }
       }
       for (const b of towerLining()) {
@@ -1256,7 +1283,10 @@ export function* buildChunkSteps(
   group.name = `chunk_${chunk.cx}_${chunk.cz}`;
   let tris = 0;
 
-  const add = (b: MeshBuilder, mat: THREE.Material, name: string, castShadow = false, reflect = false) => {
+  const add = (
+    b: MeshBuilder, mat: THREE.Material, name: string,
+    castShadow = false, reflect = false, minDist = 0, maxDist = 0,
+  ) => {
     if (b.empty) return;
     const geo = b.build();
     const mesh = new THREE.Mesh(geo, mat);
@@ -1267,6 +1297,9 @@ export function* buildChunkSteps(
     mesh.castShadow = castShadow;
     // Reflectable surfaces are re-drawn by the planar mirror pass.
     if (reflect) mesh.layers.enable(REFLECT_LAYER);
+    // Distance band, measured to the tile's edge, in which the streamer draws
+    // it: past maxDist (0 = any) or nearer than minDist.
+    if (minDist > 0 || maxDist > 0) mesh.userData.lod = { min: minDist, max: maxDist };
     tris += geo.index ? geo.index.count / 3 : 0;
     group.add(mesh);
   };
@@ -1278,13 +1311,21 @@ export function* buildChunkSteps(
   for (const k of Object.keys(facadeB) as (keyof typeof facadeB)[]) {
     add(facadeB[k]!, mats.facades[k as keyof typeof mats.facades], `facade_${k}`, true, true);
   }
-  add(storeB, mats.storefront, 'shops', false, true);
+  // Signs, billboards and shop interiors share one atlas, so they are one
+  // batch. Glass and lamp cones only matter close up.
+  add(glassB, mats.shopGlass, 'shop_glass', false, true, 0, 170);
   add(signB, mats.signs, 'signs', false, true);
-  add(billB, mats.billboards, 'billboards', false, true);
+  // Near-only batches: the streamer hides them past `maxDist`. The frame was
+  // vertex-bound, and a sill or a bollard 150 m away is well under a pixel.
+  add(bodyNearB, mats.body, 'body_near', true, false, 0, 125);
   add(propSolid, mats.propSolid, 'props', true);
+  add(propSmallB, mats.propSolid, 'props_small', false, false, 0, 75);
+  add(parkedB, mats.propSolid, 'parked', false, false, 0, 70);
+  add(parkedLoB, mats.propSolid, 'parked_lo', false, false, 70, 0);
   add(propEmissive, mats.propEmissive, 'props_glow', false, true);
   add(propFoliage, mats.foliage, 'foliage');
   add(poolB, mats.pool, 'pools', false, true);
+  add(shaftB, mats.shaft, 'shafts', false, false, 0, 140);
 
   return { group, triangles: tris, breakables };
 }

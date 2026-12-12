@@ -33,7 +33,7 @@ export const DEFAULT_SAVE: SaveData = {
   shards: [],
   bestTime: null,
   bestDrift: 0,
-  quality: 'high',
+  quality: 'auto',
   assists: true,
   language: 'en',
   muted: false,

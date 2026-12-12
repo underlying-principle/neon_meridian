@@ -14,21 +14,24 @@ import { ChaseCamera } from './camera.ts';
 import { Vehicle } from '../physics/vehicle/Vehicle.ts';
 import { getCarDef, CAR_DEFS, carLook, type CarDef } from '../vehicle/carDefs.ts';
 import { CarVisual } from '../render/carVisual.ts';
+import { loadCarModel, type CarModel } from '../vehicle/carModel.ts';
 import { HUD, type MapMarker } from '../ui/hud.ts';
 import { Menu, type MenuState, type Screen } from '../ui/menu.ts';
 import { Bridge } from '../platform/bridge.ts';
 import { buildTextures, type TextureBundle } from '../render/textures.ts';
+import { buildKitTextures, type KitTextures } from '../render/kitTextures.ts';
 import { loadRealAssets, type RealAssets } from '../render/assets.ts';
-import { createSky, createEnvironment, createNeonEnvironment, type Sky } from '../render/sky.ts';
+import { createSky, createNeonEnvironment, type Sky } from '../render/skyv2.ts';
 import { createCityMaterials, type CityMaterials } from '../world/materials.ts';
 import { generateLayout, DISTRICTS, type CityLayout } from '../world/layout.ts';
 import { buildTerrainMesh, terrainY } from '../world/terrain.ts';
 import { CityStreamer } from '../world/streamer.ts';
+import { FarCity } from '../world/farCity.ts';
 import { Lift } from '../world/lift.ts';
 import { WetGround, REFLECT_LAYER } from '../render/reflection.ts';
 import { Rain } from '../render/rain.ts';
 import { SkidMarks } from '../render/skidmarks.ts';
-import { PostFX, type Quality } from '../render/post.ts';
+import { PostFX, type Quality } from '../render/pipeline.ts';
 import { WorldContent } from '../game/content.ts';
 import { Traffic } from '../game/traffic.ts';
 import { Crowd } from '../game/crowd.ts';
@@ -38,6 +41,27 @@ import { setLanguage, t } from '../i18n/i18n.ts';
 
 const PHYSICS_HZ = 120;
 const PHYSICS_DT = 1 / PHYSICS_HZ;
+
+type GpuTier = 'discrete' | 'integrated' | 'software';
+
+/**
+ * What class of GPU is driving the frame. "Auto" quality has to start from
+ * something, and a preset tuned on a discrete card is unplayable on graphics
+ * built into a laptop CPU: the regulator can scale resolution down, but it
+ * cannot take away bloom passes or shadow-map pixels.
+ */
+function detectGpuTier(renderer: THREE.WebGLRenderer): GpuTier {
+  const gl = renderer.getContext();
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  const name = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+  if (/swiftshader|llvmpipe|software/i.test(name)) return 'software';
+  if (/nvidia|geforce|rtx|quadro|radeon rx|radeon pro|apple m[1-9]|arc\(tm\)|arc\(a\)|firepro/i.test(name)) {
+    return 'discrete';
+  }
+  if (/intel|iris|radeon\(tm\) graphics|vega|mali|adreno|apple gpu/i.test(name)) return 'integrated';
+  // Unknown: assume it can carry the full preset. The regulator scales back if not.
+  return 'discrete';
+}
 
 type Mode = 'free' | 'time' | 'drift';
 type Phase = 'title' | 'driving' | 'paused' | 'results';
@@ -69,14 +93,18 @@ export class Game {
   private carVisual!: CarVisual;
   private carFill!: THREE.PointLight;
   private carDef!: CarDef;
+  /** Blender-built shells by car id; a car missing from here uses its lofted shell. */
+  private carModels = new Map<string, CarModel>();
   private carEnv: THREE.Texture | null = null;
-
+  private kit!: KitTextures;
+  private gpuTier: GpuTier = 'discrete';
   private layout!: CityLayout;
   /** Photographic CC0 material + HDRI. Empty when the fetch step was skipped. */
   private assets!: RealAssets;
   private tex!: TextureBundle;
   private mats!: CityMaterials;
   private streamer!: CityStreamer;
+  private farCity!: FarCity;
   private lifts: Lift[] = [];
   private content!: WorldContent;
   private traffic!: Traffic;
@@ -164,6 +192,7 @@ export class Game {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.gpuTier = detectGpuTier(this.renderer);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.shadowMap.enabled = !dbgNoShadow;
@@ -184,19 +213,24 @@ export class Game {
 
     // Textures are the heaviest synchronous step (canvas generation).
     this.tex = buildTextures(undefined, this.assets);
+    // Street-level kit: lit shop interiors and legible neon signage. It
+    // re-points the bundle's sign atlases, so it runs before the city materials.
+    this.kit = buildKitTextures(this.tex);
     onProgress(50);
 
-    this.sky = createSky();
+    this.sky = createSky(this.renderer);
     this.sky.mesh.layers.enable(REFLECT_LAYER);
     this.scene.add(this.sky.mesh);
     // The visible dome stays procedural — it is authored to sit behind this
     // skyline. The *lighting* probe comes from the HDRI, so every PBR surface
     // reflects a real photographed night sky instead of an invented gradient.
-    const env = this.assets.env ?? createEnvironment(this.renderer, this.sky);
+    // The sky is its own light probe: baked once, prefiltered, shared by every PBR
+    // material. It replaces the downloaded panorama of an unrelated city.
+    const env = this.sky.env;
     this.scene.environment = env;
     // A second probe for the car only: the sky is nearly black, so paint needs a
     // canyon of neon to reflect or it reads as flat plastic.
-    this.carEnv = createNeonEnvironment(this.renderer);
+    this.carEnv = createNeonEnvironment(this.renderer, env);
     // Fog colour has to sit well above the masonry albedo or the far end of every
     // street reads as a black hole instead of glowing haze. The density is set so
     // ~200 m is half-veiled and ~450 m is fully veiled: dense enough for aerial
@@ -220,7 +254,11 @@ export class Game {
       envMap: env,
       envMapIntensity: 0.25,
     });
+    // Draw the terrain after everything that stands on it. Shaded first, it was
+    // fully lit and then covered by road, pavement and foundations: a wasted
+    // full-screen pass of the most expensive material in the frame.
     const ground = new THREE.Mesh(buildTerrainMesh(), groundMat);
+    ground.renderOrder = 500;
     ground.receiveShadow = true;
     ground.name = 'ground';
     ground.matrixAutoUpdate = false;
@@ -231,15 +269,26 @@ export class Game {
     this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
     this.world.timestep = PHYSICS_DT;
     this.streamer = new CityStreamer(this.layout, this.scene, RAPIER, this.world, this.mats, this.tex);
+    // Everything outside the streamed disc, as plain boxes: from the air the
+    // city has to continue past the edge of the fully built tiles.
+    this.farCity = new FarCity(this.scene, this.layout, this.mats, 2, 4);
     this.lifts = this.layout.towers.map((t) => new Lift(RAPIER, this.world, t));
     onProgress(64);
 
+    // The whole roster is about 900 KB and decode is trivial, so it is all in
+    // memory before the garage can be opened: switching cars stays synchronous.
+    await Promise.all(CAR_DEFS.map(async (d) => {
+      const model = await loadCarModel(d.id);
+      if (model) this.carModels.set(d.id, model);
+    }));
     this.carDef = getCarDef('kestrel_gt');
     this.vehicle = new Vehicle(RAPIER, this.world, this.carDef.tuning, {
       pos: { x: this.layout.spawn.x, y: this.layout.spawn.y + 1.15, z: this.layout.spawn.z },
       yaw: this.layout.spawn.yaw,
     });
-    this.carVisual = new CarVisual(this.scene, this.carDef.shape, carLook(this.carDef, undefined, this.carEnv));
+    this.carVisual = new CarVisual(
+      this.scene, this.carDef.shape, carLook(this.carDef, undefined, this.carEnv), this.carModels.get(this.carDef.id) ?? null,
+    );
     // Soft fill that follows the car so the paint reads at night (cheaper than
     // lighting every streetlight for real).
     this.carFill = new THREE.PointLight(0xffe3c4, 20, 16, 1.5);
@@ -299,11 +348,40 @@ export class Game {
     w.__setQuality = (q: Quality | 'auto') => {
       this.quality = q;
       this.save.save({ quality: q });
-      this.post.setQuality(q === 'auto' ? 'high' : q);
+      this.post.setQuality(q === 'auto' ? this.autoPreset() : q);
       this.applyQualitySideEffects(q);
       this.renderMenu();
     };
     w.__scene = this.scene;
+    // QA: the live instance, so a harness can time or toggle individual subsystems.
+    w.__game = this;
+    /**
+     * QA: mean cost of one rendered frame in ms, measured back-to-back with a GPU
+     * sync at the end. Unlike an FPS reading this is independent of the display's
+     * refresh cap, so it answers "could this frame fit in 120 Hz?" (8.3 ms).
+     */
+    w.__bench = (frames = 30) => {
+      this.loop.stop();
+      const gl = this.renderer.getContext();
+      const px = new Uint8Array(4);
+      this.render(1, 1 / 60);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      const t0 = performance.now();
+      for (let i = 0; i < frames; i++) this.render(1, 1 / 60);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      const ms = (performance.now() - t0) / frames;
+      this.loop.start();
+      return +ms.toFixed(2);
+    };
+    /** QA: switch expensive stages at runtime so their cost can be isolated. */
+    w.__toggle = (name: string, on: boolean) => {
+      if (name === 'post') this.dbgNoPost = !on;
+      else if (name === 'mirror') this.wet.enabled = on;
+      else if (name === 'shadow') {
+        const moon = this.scene.userData.moon as THREE.DirectionalLight;
+        if (moon) moon.castShadow = on;
+      }
+    };
     w.__hud = (on: boolean) => this.hud.setVisible(on);
     w.__boost = (v: number) => {
       const f = new THREE.Vector3(0, 0, -1).applyQuaternion(this.vehicle.renderCur.quat);
@@ -405,22 +483,23 @@ export class Game {
   }
 
   private buildLights(): void {
-    // A night city is lit by thousands of windows and signs bouncing off haze, not
-    // by a moon. The hemisphere term carries most of that so masonry stays legible
-    // (and reflects on the wet road) instead of collapsing into black slabs.
-    // The HDRI now supplies the real sky/bounce term, so the artificial fill is
-    // pulled right back. At the old 4.6 the hemisphere light alone was delivering
-    // more than the environment map, which flattened every surface to the same
-    // grey and killed the contrast a night street lives on.
-    const hemi = new THREE.HemisphereLight(0x6376bd, 0x3f2042, 1.55);
+    // A night city is lit by thousands of windows and signs bouncing off haze,
+    // not by a moon. The sky is the light probe (render/skyv2.ts) and a night sky
+    // is nearly black, so the hemisphere term carries the city's own glow: it is
+    // what keeps masonry legible, and what the wet road reflects. The sky colour
+    // is a blue-grey and the ground colour a dim warm violet, so surfaces are
+    // modelled by two directions of light instead of one flat purple fill.
+    const hemi = new THREE.HemisphereLight(0x8fa0cf, 0x5a3652, 3.4);
     this.scene.add(hemi);
 
-    // Faint omnidirectional lift with a magenta bias — stands in for the sign glow
-    // that a real street canyon bounces back onto every surface.
-    const bounce = new THREE.AmbientLight(0x4f3363, 0.26);
+    // Omnidirectional lift with a slight violet bias — stands in for the sign
+    // glow a street canyon bounces back onto every surface.
+    const bounce = new THREE.AmbientLight(0x8a7aa6, 0.85);
     this.scene.add(bounce);
 
-    const moon = new THREE.DirectionalLight(0xc9d6ff, 0.62);
+    // The "moon" is a soft key from above: it is what gives sills, mullions,
+    // awnings and kerbs a shadowed side now that the street has relief.
+    const moon = new THREE.DirectionalLight(0xbfd0ff, 1.15);
     moon.position.set(-90, 130, -60);
     moon.castShadow = true;
     moon.shadow.mapSize.set(2048, 2048);
@@ -436,8 +515,9 @@ export class Game {
     this.scene.add(moon.target);
     this.scene.userData.moon = moon;
 
-    // Cool rim from the opposite side keeps building edges readable.
-    const rim = new THREE.DirectionalLight(0xa85acc, 0.38);
+    // Cyan rim from the opposite side keeps building edges readable and gives
+    // the cool/warm split the neon palette is built on.
+    const rim = new THREE.DirectionalLight(0x6fd0ff, 0.7);
     rim.position.set(70, 40, 80);
     this.scene.add(rim);
   }
@@ -445,6 +525,7 @@ export class Game {
   private applySave(s: SaveData): void {
     setLanguage(s.language);
     this.quality = s.quality;
+    this.post.setQuality(s.quality === 'auto' ? this.autoPreset() : s.quality);
     this.applyQualitySideEffects(s.quality);
     this.audio.setMuted(s.muted);
     this.vehicle.assistsEnabled = s.assists;
@@ -475,7 +556,7 @@ export class Game {
       onQuality: (q) => {
         this.quality = q;
         this.save.save({ quality: q });
-        this.post.setQuality(q === 'auto' ? 'high' : q);
+        this.post.setQuality(q === 'auto' ? this.autoPreset() : q);
         this.applyQualitySideEffects(q);
       },
       onAssists: (on) => {
@@ -761,7 +842,9 @@ export class Game {
       case 2: this.chase.followDist = 10.8; this.chase.followHeight = 4.1; this.chase.lookAhead = 9.5; break;
       default: break;
     }
-    this.chase.baseFov = firstPerson ? 74 : 67;
+    // First person gets a narrower lens than the chase cameras, not a wider
+    // one: at 74° the cabin's frame shrinks to a letterbox and the road bends.
+    this.chase.baseFov = firstPerson ? 64 : 67;
     this.chase.resetFirstPerson();
     // The hood cam keeps the whole car: the bonnet in frame is what makes the
     // view read as "sitting in the car". The cockpit hides the outer shell and
@@ -783,7 +866,9 @@ export class Game {
       yaw: this.layout.spawn.yaw,
     });
     this.vehicle.assistsEnabled = this.save.current.assists;
-    this.carVisual = new CarVisual(this.scene, def.shape, carLook(def, bodyPaint, this.carEnv));
+    this.carVisual = new CarVisual(
+      this.scene, def.shape, carLook(def, bodyPaint, this.carEnv), this.carModels.get(id) ?? null,
+    );
     if (persist) {
       this.save.save({ selected: id, paint });
     }
@@ -822,18 +907,30 @@ export class Game {
       this.renderer.toneMappingExposure = 1;
     } else {
       fog.density = 0.0033;
-      fog.color.setHex(0x151a2e);
+      // The fog is the city's own haze: a luminous violet, the family of the
+      // horizon glow. Distance has to get brighter than the masonry, not
+      // blacker, or every long street ends in a hole.
+      fog.color.setHex(0x352752);
       this.rain.setIntensity(0);
       this.wet.setWeather(0.85, 1.35);
       this.sky.setWeather(0, 0.3);
     }
+    // Humid air scatters more light, so the lamps' cones grow with the weather.
+    this.mats.shaft.uniforms.uDensity.value = w === 'rain' ? 3.4 : w === 'fog' ? 4.2 : 2.2;
     this.wet?.setFogColor(fog.color);
+  }
+
+  /** The preset "auto" starts from on this machine; the regulator only scales from there. */
+  private autoPreset(): Quality {
+    return this.gpuTier === 'integrated' ? 'medium' : this.gpuTier === 'software' ? 'low' : 'high';
   }
 
   private applyQualitySideEffects(q: Quality | 'auto'): void {
     const isAuto = q === 'auto';
+    const eff: Quality = isAuto ? this.autoPreset() : q;
     this.perf.autoRegulate = isAuto;
     if (!isAuto) this.perf.resScale = 1;
+    else this.perf.minResScale = this.gpuTier === 'integrated' ? 0.5 : 0.7;
     const moon = this.scene.userData.moon as THREE.DirectionalLight;
     if (moon) {
       const size = q === 'low' ? 1024 : q === 'medium' ? 1024 : q === 'ultra' ? 2048 : 1024;
@@ -845,7 +942,7 @@ export class Game {
     }
     // The planar mirror is a full extra scene pass: every second frame is
     // indistinguishable at speed and buys back real GPU time on iGPUs.
-    this.wet.everyNFrames = q === 'low' ? 3 : q === 'medium' ? 3 : q === 'ultra' ? 1 : 2;
+    this.wet.everyNFrames = eff === 'low' || eff === 'medium' ? 3 : eff === 'ultra' ? 1 : 2;
     // Pixel-ratio changes recreate the drawing buffer, so they only happen
     // through applyCanvas (one-shot, user-initiated from the menu).
     this.applyCanvas();
@@ -924,6 +1021,7 @@ export class Game {
 
     const pos = this.vehicle.renderCur.pos;
     this.streamer.update(pos);
+    this.farCity.update(pos.x, pos.z);
 
     if (this.phase === 'driving') {
       this.traffic.update(dt, pos);
@@ -1024,13 +1122,13 @@ export class Game {
       this.chase.updateOrbit(this.prevPos, frameDt, 14.5, 8.2);
     } else if (this.viewMode >= 3) {
       // Hood cam sits over the bonnet; cockpit sits just behind the screen base.
-      // Hood: above the cowl, far enough back that the bonnet frames the view
-      // instead of filling the bottom third. Cockpit: the eye point the cabin was
-      // built around, so the wheel and dash land where a driver expects them.
+      // Hood cam sits over the bonnet, ahead of the screen; cockpit sits just
+      // behind the screen base. The hood point comes from the car: it has to
+      // clear the cabin furniture, and where the bonnet is differs per model.
       if (this.viewMode === 4) {
         this.fpEye.copy(this.carVisual.cockpitEye);
       } else {
-        this.fpEye.set(0, 0.44, -0.24);
+        this.fpEye.copy(this.carVisual.hoodEye);
       }
       this.chase.updateFirstPerson(
         this.prevPos, this.prevQuat, this.fpEye, vehicle.telemetry.speedKmh, frameDt,
@@ -1231,6 +1329,7 @@ export class Game {
     this.loop?.stop();
     this.input?.dispose();
     this.streamer?.dispose();
+    this.farCity?.dispose();
     this.content?.dispose();
     this.traffic?.dispose();
     this.crowd?.dispose();
@@ -1241,6 +1340,8 @@ export class Game {
     this.carVisual?.dispose();
     this.audio.dispose();
     this.hud?.dispose();
+    this.mats?.dispose();
+    this.kit?.dispose();
     this.renderer.dispose();
     window.removeEventListener('resize', this.onResize);
   }

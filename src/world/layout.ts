@@ -332,9 +332,11 @@ export function generateLayout(seed = hashSeed('neon-meridian')): CityLayout {
     // Stacked tiers: a podium + shaft + crown gives a skyline silhouette.
     const tiers: BuildingSpec['tiers'] = [];
     if (h > 26 && rng.nextBool(0.55)) {
-      const podium = Math.min(h * 0.28, 12);
+      // Tier breaks on storey lines too, or a setback slices a window row.
+      const podium = Math.max(3.3, Math.round(Math.min(h * 0.28, 12) / 3.3)) * 3.3;
       tiers.push({ y: 0, h: podium, shrink: 0 });
-      const mid = h * (0.45 + rng.nextFloat() * 0.15);
+      const mid = Math.max(podium + 3.3,
+        Math.round((h * (0.45 + rng.nextFloat() * 0.15)) / 3.3) * 3.3);
       tiers.push({ y: podium, h: mid - podium, shrink: 0.06 + rng.nextFloat() * 0.05 });
       tiers.push({ y: mid, h: h - mid, shrink: 0.16 + rng.nextFloat() * 0.1 });
     } else {
@@ -402,7 +404,9 @@ export function generateLayout(seed = hashSeed('neon-meridian')): CityLayout {
         if (w < 5.5) break;
         const hRange = dist.height;
         const tall = Math.pow(rng.nextFloat(), 1.7);
-        const h = hRange[0] + tall * (hRange[1] - hRange[0]);
+        // Whole storeys, so every floor line of the facade texture lands on a
+        // real floor and the sills and ledges line up with the windows.
+        const h = Math.max(3, Math.round((hRange[0] + tall * (hRange[1] - hRange[0])) / 3.3)) * 3.3;
         const depth = Math.min(maxDepth, 10 + rng.nextFloat() * 16);
         const along = t + w / 2;
 

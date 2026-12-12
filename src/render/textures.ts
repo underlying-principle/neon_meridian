@@ -1031,13 +1031,15 @@ export function makeMergedSignAtlas(seed: number): MergedSignAtlas {
 // ---------------------------------------------------------------------------
 
 /** Monochrome value noise used for shader distortion (rain ripples, reflections). */
-export function makeNoise(seed: number, size = 256): THREE.CanvasTexture {
+/** One smoothed value-noise field, as raw bytes. */
+function noiseField(seed: number, size: number): Uint8Array {
   const rng = new Mulberry32(seed);
-  const { c, g } = cv(size, size);
+  const { g } = cv(size, size);
   noiseFill(g, size, size, 128, 255, rng);
   // Smooth once so it is usable as a distortion field.
   const img = g.getImageData(0, 0, size, size);
   const src = new Uint8ClampedArray(img.data);
+  const out = new Uint8Array(size * size);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       let acc = 0;
@@ -1046,14 +1048,36 @@ export function makeNoise(seed: number, size = 256): THREE.CanvasTexture {
           acc += src[(((y + dy + size) % size) * size + ((x + dx + size) % size)) * 4]!;
         }
       }
-      const o = (y * size + x) * 4;
-      const v = acc / 9;
-      img.data[o] = v; img.data[o + 1] = v; img.data[o + 2] = v; img.data[o + 3] = 255;
+      out[y * size + x] = acc / 9;
     }
   }
+  return out;
+}
+
+function noiseTexture(fields: Uint8Array[], size: number): THREE.CanvasTexture {
+  const { c, g } = cv(size, size);
+  const img = g.createImageData(size, size);
+  for (let i = 0; i < size * size; i++) {
+    for (let ch = 0; ch < 3; ch++) img.data[i * 4 + ch] = fields[Math.min(ch, fields.length - 1)]![i]!;
+    img.data[i * 4 + 3] = 255;
+  }
   g.putImageData(img, 0, 0);
-  const t = tex(c, false);
-  return t;
+  return tex(c, false);
+}
+
+export function makeNoise(seed: number, size = 256): THREE.CanvasTexture {
+  const f = noiseField(seed, size);
+  return noiseTexture([f], size);
+}
+
+/**
+ * The same noise with an independent field in each channel: a shader that
+ * needs a warp vector and a grain term gets them from one tap instead of three.
+ */
+export function makeNoiseRGB(seed: number, size = 256): THREE.CanvasTexture {
+  return noiseTexture([
+    noiseField(seed, size), noiseField(seed ^ 0x9e37, size), noiseField(seed ^ 0x51f1, size),
+  ], size);
 }
 
 /** Vertical gradient for light shafts / fog planes. */
@@ -1120,6 +1144,8 @@ export interface TextureBundle {
   glow: THREE.CanvasTexture;
   noise: THREE.CanvasTexture;
   shaft: THREE.CanvasTexture;
+  /** Short fascia boards in the sign atlas (same kit). */
+  fascia?: SignTex;
 }
 
 export function buildTextures(
@@ -1167,7 +1193,7 @@ export function buildTextures(
     signs,
     billboards,
     glow: makeRadialSprite(),
-    noise: makeNoise(seed ^ 0xcc),
+    noise: makeNoiseRGB(seed ^ 0xcc),
     shaft: makeShaftTexture(),
   };
   return bundle;

@@ -1,22 +1,23 @@
-import { defineConfig } from 'vite'
-import playgamaBridge from '@playgama/bridge/vite'
+import path from "path";
+import { fileURLToPath } from "url";
+import tailwindcss from "@tailwindcss/vite";
+import playgamaBridge from "@playgama/bridge/vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+import { viteSingleFile } from "vite-plugin-singlefile";
 
-// Playgama: the Bridge SDK script must be the first script in <head> and everything the game
-// needs must ship inside the archive (no CDN), so the SDK is bundled in "local" mode.
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// https://vite.dev/config/
 export default defineConfig({
-  base: './',
-  publicDir: 'public',
-  plugins: [playgamaBridge({ mode: 'local' })],
-  build: {
-    target: 'es2022',
-    outDir: 'dist',
-    emptyOutDir: true,
-    sourcemap: false,
-    assetsInlineLimit: 0,
-    chunkSizeWarningLimit: 3000,
-    modulePreload: { polyfill: false },
+  // Playgama: the Bridge SDK runtime must be the first script in <head> — it is what
+  // defines `window.bridge`. "local" mode ships the SDK with the build instead of
+  // pulling it from a CDN. Without it `window.bridge` is never created.
+  plugins: [playgamaBridge({ mode: "local" }), react(), tailwindcss(), viteSingleFile()],
+  resolve: {
+    alias: {
+      "@": path.resolve(__dirname, "src"),
+    },
   },
-  worker: { format: 'es' },
-  server: { host: '127.0.0.1', port: 5173, strictPort: true },
-  preview: { host: '127.0.0.1', port: 4173, strictPort: true },
-})
+});

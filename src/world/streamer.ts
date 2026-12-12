@@ -17,6 +17,7 @@ import { buildChunkSteps, type ChunkBuild } from './buildChunk.ts';
 import { Breakables } from './breakables.ts';
 import type { CityMaterials } from './materials.ts';
 import type { TextureBundle } from '../render/textures.ts';
+import { REFLECT_LAYER } from '../render/reflection.ts';
 import { buildHeightfield, terrainY } from './terrain.ts';
 
 interface Loaded {
@@ -24,9 +25,26 @@ interface Loaded {
   group: THREE.Group;
   colliders: number[];
   tris: number;
+  cx: number;
+  cz: number;
+  /** Meshes the tile hides past a distance (street-level detail). */
+  detail: { mesh: THREE.Mesh; minDist: number; maxDist: number }[];
+  casters: THREE.Mesh[];
+  /** Meshes drawn again into the wet-road mirror. */
+  mirrors: THREE.Mesh[];
+  shadowed: boolean;
+  mirrored: boolean;
 }
 
 const CACHE_LIMIT = 64;
+/**
+ * Distance culling, measured to the tile's edge. The shadow frustum only covers
+ * ±60 m and the mirror only shows what stands near the road it reflects, but
+ * every tile inside the camera's bounding sphere used to be submitted to both.
+ * Submitting nothing is much cheaper than culling it on the GPU.
+ */
+const SHADOW_REACH = 85;
+const MIRROR_REACH = 175;
 
 /**
  * Collider footprint per street-furniture type, in metres, matching the
@@ -123,6 +141,35 @@ export class CityStreamer {
     }
 
     this.pump(this.priming ? Infinity : BUDGET_MS);
+    this.updateLod(pos);
+  }
+
+  /** Distance from a point to a tile's footprint; 0 inside it. */
+  private tileDistance(l: Loaded, x: number, z: number): number {
+    const dx = Math.max(0, Math.abs(x - (l.cx + 0.5) * CHUNK) - CHUNK / 2);
+    const dz = Math.max(0, Math.abs(z - (l.cz + 0.5) * CHUNK) - CHUNK / 2);
+    return Math.hypot(dx, dz);
+  }
+
+  /** Per-tile distance culling for the shadow pass, the mirror and fine detail. */
+  private updateLod(pos: THREE.Vector3): void {
+    for (const l of this.loaded.values()) {
+      const d = this.tileDistance(l, pos.x, pos.z);
+      const shadows = d <= SHADOW_REACH;
+      if (shadows !== l.shadowed) {
+        l.shadowed = shadows;
+        for (const m of l.casters) m.castShadow = shadows;
+      }
+      const mirror = d <= MIRROR_REACH;
+      if (mirror !== l.mirrored) {
+        l.mirrored = mirror;
+        for (const m of l.mirrors) {
+          if (mirror) m.layers.enable(REFLECT_LAYER);
+          else m.layers.disable(REFLECT_LAYER);
+        }
+      }
+      for (const e of l.detail) e.mesh.visible = d > e.minDist && (e.maxDist === 0 || d <= e.maxDist);
+    }
   }
 
   /** Recompute the wanted set, unload what is out of range, refill the queue. */
@@ -238,7 +285,25 @@ export class CityStreamer {
       colliders.push(this.world.createCollider(cd).handle);
     }
     this.breakables.attach(key, breakables);
-    this.loaded.set(key, { key, group, colliders, tris });
+    // Catalogue what the distance pass has to switch off. A cached tile comes
+    // back with its flags wherever the last pass left them, so reset first.
+    const detail: Loaded['detail'] = [];
+    const casters: THREE.Mesh[] = [];
+    const mirrors: THREE.Mesh[] = [];
+    group.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const lod = m.userData.lod as { min: number; max: number } | undefined;
+      if (lod) detail.push({ mesh: m, minDist: lod.min, maxDist: lod.max });
+      if (m.castShadow) casters.push(m);
+      if (m.layers.isEnabled(REFLECT_LAYER)) mirrors.push(m);
+    });
+    for (const m of casters) m.castShadow = true;
+    for (const m of mirrors) m.layers.enable(REFLECT_LAYER);
+    this.loaded.set(key, {
+      key, group, colliders, tris, cx: chunk.cx, cz: chunk.cz,
+      detail, casters, mirrors, shadowed: true, mirrored: true,
+    });
     this.loadedCount++;
   }
 

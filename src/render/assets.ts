@@ -16,6 +16,9 @@
 import * as THREE from 'three';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 
+/** Off: the game's own baked sky is the light probe (see render/skyv2.ts). */
+const LOAD_HDRI = false;
+
 export interface PbrSet {
   color: THREE.Texture;
   normal: THREE.Texture | null;
@@ -140,8 +143,11 @@ export async function loadRealAssets(
   const loader = new THREE.TextureLoader();
   const pbr: Record<string, PbrSet> = {};
 
+  // The sky module bakes its own light probe from the game's sky, so the
+  // downloaded panorama is not loaded (6.5 MB less to ship and decode).
+  const hdrEntries = LOAD_HDRI ? manifest.hdr : [];
   let done = 0;
-  const total = manifest.pbr.length + manifest.hdr.length;
+  const total = manifest.pbr.length + hdrEntries.length;
   const tick = () => {
     done++;
     onProgress?.(Math.min(1, done / Math.max(1, total)));
@@ -156,7 +162,7 @@ export async function loadRealAssets(
   // HDRI: prefer the first entry that loads.
   let hdri: THREE.Texture | null = null;
   const rgbe = new RGBELoader();
-  for (const e of manifest.hdr) {
+  for (const e of hdrEntries) {
     try {
       const t = await rgbe.loadAsync(url(`hdr/${e.file}`));
       t.mapping = THREE.EquirectangularReflectionMapping;

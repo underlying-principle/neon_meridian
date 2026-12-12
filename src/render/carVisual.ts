@@ -4,7 +4,9 @@
  */
 import * as THREE from 'three';
 import type { Vehicle } from '../physics/vehicle/Vehicle.ts';
-import { buildCarMesh, type CarShape, type CarLook } from '../vehicle/carMesh.ts';
+import { buildCarMesh, type CarLook, type CarMeshes, type CarShape } from '../vehicle/carMesh.ts';
+import { buildModelledCar } from '../vehicle/carModelMesh.ts';
+import type { CarModel } from '../vehicle/carModel.ts';
 import { makeShaftTexture, makeRadialSprite } from './textures.ts';
 
 export class CarVisual {
@@ -22,15 +24,28 @@ export class CarVisual {
   private bodyGroup: THREE.Group;
   private shell: THREE.Mesh;
   private glassMesh: THREE.Mesh;
+  /** Exterior pieces that go with the shell in the cockpit view (modelled car only). */
+  private cockpitHidden: THREE.Object3D[] = [];
+  /** Neon that shares the underglow's colour: the rim rings on a modelled car. */
+  private accentMat: THREE.MeshBasicMaterial | null = null;
   /** True when this shape has a modelled cabin (used to fall back to hood cam). */
   readonly hasInterior: boolean;
   /** Driver eye point in body space, supplied by the mesh builder. */
   readonly cockpitEye: THREE.Vector3;
+  /** Hood cam eye point in body space. */
+  readonly hoodEye: THREE.Vector3;
+  private interior: THREE.Group;
+  /** The greenhouse's inner surface (modelled car); the lofted shell has none. */
+  private cabin: THREE.Mesh | null;
   private wheelR = 0.345;
   private brakeGlow = 2.2;
 
-  constructor(scene: THREE.Scene, shape: CarShape, look: CarLook) {
-    const built = buildCarMesh(shape, look);
+  /**
+   * With a model, the car is the Blender-built one; without, the lofted shell
+   * generated from the same profile.
+   */
+  constructor(scene: THREE.Scene, shape: CarShape, look: CarLook, model: CarModel | null = null) {
+    const built: CarMeshes = model ? buildModelledCar(shape, look, model) : buildCarMesh(shape, look);
     this.group = built.group;
     this.bodyGroup = built.bodyGroup;
     this.wheelR = shape.wheelR;
@@ -40,14 +55,27 @@ export class CarVisual {
     this.underglow = built.underglow;
     this.shell = built.body;
     this.glassMesh = built.glass;
+    this.cockpitHidden = built.cockpitHidden ?? [];
+    this.accentMat = built.accentMat ?? null;
     this.hasInterior = built.hasInterior;
     this.cockpitEye = built.cockpitEye;
+    this.hoodEye = built.hoodEye;
+    this.interior = built.interior;
+    this.cabin = built.cabin ?? null;
+    // The glass is opaque from outside, so nothing of the cabin can be seen
+    // except from the seat: it is drawn only in the cockpit view.
+    this.interior.visible = false;
 
     // Headlight beams: two additive cones that read as volumetric light in fog.
+    // On a modelled car the lamps sit on the model's own light bar.
     const beamTex = makeShaftTexture();
     for (const s of [-1, 1]) {
+      const anchor = model?.points[s < 0 ? 'head_l' : 'head_r'];
+      const at = anchor
+        ? new THREE.Vector3(anchor[0], anchor[1], anchor[2])
+        : new THREE.Vector3(s * 0.5, shape.body[1]!.y1 - 0.18, shape.body[0]!.z + 0.1);
       const light = new THREE.SpotLight(0xdceaff, 360, 52, 0.42, 0.65, 1.7);
-      light.position.set(s * 0.5, shape.body[1]!.y1 - 0.18, shape.body[0]!.z + 0.1);
+      light.position.copy(at);
       light.target.position.set(s * 0.9, 0.1, shape.body[0]!.z - 18);
       this.bodyGroup.add(light);
       this.bodyGroup.add(light.target);
@@ -67,7 +95,7 @@ export class CarVisual {
         toneMapped: false,
       });
       const beam = new THREE.Mesh(beamGeo, beamMat);
-      beam.position.set(s * 0.5, shape.body[1]!.y1 - 0.2, shape.body[0]!.z + 0.1);
+      beam.position.copy(at);
       beam.rotation.x = -0.035;
       beam.rotation.z = s * 0.02;
       this.bodyGroup.add(beam);
@@ -95,10 +123,11 @@ export class CarVisual {
       color: 0x0a0a0c, emissive: 0xffffff, emissiveIntensity: 0, toneMapped: false,
     });
     this.reverseLight = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.05, 0.04), this.reverseMat);
+    const tail = model?.points.tail;
     this.reverseLight.position.set(
       0,
-      shape.body[shape.body.length - 2]!.y1 - 0.26,
-      shape.body[shape.body.length - 1]!.z - 0.03,
+      tail ? tail[1] - 0.085 : shape.body[shape.body.length - 2]!.y1 - 0.26,
+      tail ? tail[2] - 0.006 : shape.body[shape.body.length - 1]!.z - 0.03,
     );
     this.bodyGroup.add(this.reverseLight);
 
@@ -153,6 +182,8 @@ export class CarVisual {
       this.underglowLight.intensity = 5.5;
     }
     m.opacity = 0.26 + Math.sin(performance.now() * 0.004) * 0.04;
+    // The rim rings wear the same neon as the pool under the car.
+    this.accentMat?.color.copy(m.color);
   }
 
   setVisible(v: boolean): void { this.group.visible = v; }
@@ -171,6 +202,9 @@ export class CarVisual {
   setCockpitMode(on: boolean): void {
     this.shell.visible = !on;
     this.glassMesh.visible = !on;
+    for (const o of this.cockpitHidden) o.visible = !on;
+    this.interior.visible = on;
+    if (this.cabin) this.cabin.visible = on;
     // The underglow lamp sits 0.1 m below the floor and its range reaches the
     // headliner, so from inside it floods the whole cabin cyan. It exists to light
     // the road, and the road is not what you are looking at from the cockpit.

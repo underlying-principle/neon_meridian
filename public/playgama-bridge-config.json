@@ -3,17 +3,12 @@
     "interstitial": {
       "preloadOnStart": "race_finished",
       "placementFallback": "race_finished",
-      "placements": [
-        { "id": "race_finished" },
-        { "id": "return_to_menu" }
-      ]
+      "placements": [{ "id": "race_finished" }, { "id": "return_to_menu" }]
     },
     "rewarded": {
       "preloadOnStart": "double_payout",
       "placementFallback": "double_payout",
-      "placements": [
-        { "id": "double_payout" }
-      ]
+      "placements": [{ "id": "double_payout" }]
     }
   }
 }

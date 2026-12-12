@@ -61,12 +61,231 @@ export interface CarShape {
 const NP = 18;
 
 /**
+ * One mesh per material out of a group of meshes. The cabin is some thirty
+ * separate boxes; as thirty draws — submitted again by the reflection pass —
+ * they cost more than the whole exterior.
+ */
+function mergeByMaterial(group: THREE.Object3D): void {
+  group.updateMatrixWorld(true);
+  const byMat = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const toLocal = group.matrixWorld.clone().invert();
+  const keep: THREE.Object3D[] = [];
+  group.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh) {
+      m.updateWorldMatrix(true, false);
+      const g = m.geometry.clone().applyMatrix4(toLocal.clone().multiply(m.matrixWorld));
+      const mat = m.material as THREE.Material;
+      const list = byMat.get(mat);
+      if (list) list.push(g);
+      else byMat.set(mat, [g]);
+    } else if (o !== group) {
+      keep.push(o);
+    }
+  });
+  group.clear();
+  let i = 0;
+  for (const [mat, geos] of byMat) {
+    const mesh = new THREE.Mesh(mergeGeos(geos), mat);
+    mesh.name = `${group.name}_${i++}`;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    group.add(mesh);
+  }
+  for (const o of keep) group.add(o);
+}
+
+/**
+ * Cabin furniture, in body space relative to the group it returns.
+ *
+ * A cockpit view with no cockpit is the single clearest "this is a demo" tell,
+ * so every shape with a greenhouse gets a floor, seats, a dash and a wheel. The
+ * same cabin goes under the lofted shell and under the Blender-built one.
+ *
+ * `shell` means the car brings its own inner shell (the modelled one does), so
+ * the roof, pillars and door skins are real surfaces and the stand-in panels
+ * are left out; what is added instead is the bulkhead that shell lacks.
+ */
+export function buildInterior(
+  shape: CarShape,
+  ride: number,
+  shell = false,
+  accentColor = 0x35e8ff,
+): { interior: THREE.Group; hasInterior: boolean; cockpitEye: THREE.Vector3 } {
+  const interior = new THREE.Group();
+  interior.name = 'interior';
+  const cockpitEye = new THREE.Vector3(0, 0.3, 0);
+  const cabinSt = shape.body.filter((st) => (st.glassTop ?? 0) > 0);
+  const hasInterior = cabinSt.length >= 2;
+  if (hasInterior) {
+    const zFront = cabinSt[0]!.z;
+    const zBack = cabinSt[cabinSt.length - 1]!.z;
+    const roofYc = Math.max(...cabinSt.map((st) => st.y1));
+    const floorY = Math.min(...cabinSt.map((st) => st.y0)) + 0.22;
+    const halfWc = Math.max(...cabinSt.map((st) => st.wt ?? st.w * 0.78)) * 0.94;
+
+    const eyeZ = zFront + (zBack - zFront) * 0.34;
+    const eyeY = floorY + 0.74;
+    const dashZ = eyeZ - 0.60;
+    const wheelZ = eyeZ - 0.45;
+    // The driver sits behind the wheel, which is on the left; from the centre
+    // line the eye is over the transmission tunnel, between the seats.
+    cockpitEye.set(-0.36, eyeY - ride, eyeZ);
+
+    const trim = new THREE.MeshStandardMaterial({ color: 0x252a34, roughness: 0.7, metalness: 0.16 });
+    const carpet = new THREE.MeshStandardMaterial({ color: 0x111318, roughness: 0.96, metalness: 0.0 });
+    const soft = new THREE.MeshStandardMaterial({ color: 0x2e3340, roughness: 0.84, metalness: 0.06 });
+    const wheelRim = new THREE.MeshStandardMaterial({ color: 0x1a1d25, roughness: 0.5, metalness: 0.4 });
+    const display = new THREE.MeshBasicMaterial({ color: 0x2fb9d8, toneMapped: false });
+    const amber = new THREE.MeshBasicMaterial({ color: 0xff8a3d, toneMapped: false });
+    // Cabin neon, in the car's own glow colour.
+    const accent = new THREE.MeshBasicMaterial({ color: accentColor, toneMapped: false });
+    // The glass is opaque and the shell encloses the cabin, so nothing from the
+    // street reaches it: it carries its own light, or the dash is a black mass.
+    const cabinFill = new THREE.PointLight(0xd9e8ff, 7.5, 3.0, 1.9);
+    cabinFill.position.set(0, eyeY + 0.06, eyeZ + 0.16);
+    interior.add(cabinFill);
+
+    // The dash spans to the doors. (The roof is far narrower than the doors;
+    // sizing the dash to it left a gap at either A-pillar.)
+    const belt = atZ(shape.body, eyeZ, (st) => st.y0 + (st.y1 - st.y0) * 0.64);
+    const halfDash = shell ? atZ(shape.body, dashZ, (st) => st.w) * 0.965 : halfWc;
+    const midZ = (zFront + zBack) / 2;
+
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(halfDash * 2, 0.06, zBack - zFront), carpet);
+    floor.position.set(0, floorY, midZ);
+    interior.add(floor);
+    const tunnel = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.2, zBack - zFront - 0.2), trim);
+    tunnel.position.set(0, floorY + 0.13, midZ);
+    interior.add(tunnel);
+
+    if (!shell) {
+      for (const sgn of [-1, 1]) {
+        const card = new THREE.Mesh(new THREE.BoxGeometry(0.05, roofYc - floorY - 0.16, zBack - zFront - 0.1), soft);
+        card.position.set(sgn * (halfWc - 0.03), (floorY + roofYc) / 2 - 0.02, midZ);
+        interior.add(card);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.5), trim);
+        arm.position.set(sgn * (halfWc - 0.09), floorY + 0.34, eyeZ - 0.1);
+        interior.add(arm);
+      }
+    } else {
+      // The shell's cabin starts a hand's width under the beltline and is open
+      // at the cowl: without these the view under the dash and below the doors
+      // runs straight out through the wheel wells.
+      const scuttle = cabinSt[0]!.y1;
+      const bulkhead = new THREE.Mesh(new THREE.BoxGeometry(halfDash * 2, scuttle - floorY, 0.06), carpet);
+      bulkhead.position.set(0, (floorY + scuttle) / 2, zFront + 0.06);
+      interior.add(bulkhead);
+      const lowTop = belt - 0.28;
+      for (const sgn of [-1, 1]) {
+        const low = new THREE.Mesh(new THREE.BoxGeometry(0.05, lowTop - floorY, zBack - zFront - 0.1), soft);
+        low.position.set(sgn * (halfDash - 0.02), (floorY + lowTop) / 2, midZ);
+        interior.add(low);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.05, 0.5), trim);
+        arm.position.set(sgn * (halfDash - 0.07), lowTop - 0.04, eyeZ - 0.1);
+        interior.add(arm);
+        // Neon along the door top.
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, (zBack - zFront) * 0.62), accent);
+        strip.position.set(sgn * (halfDash - 0.035), belt - 0.09, midZ);
+        interior.add(strip);
+      }
+    }
+
+    const dash = new THREE.Mesh(new THREE.BoxGeometry(halfDash * 2, 0.30, 0.44), soft);
+    dash.position.set(0, floorY + 0.36, dashZ);
+    dash.rotation.x = -0.14;
+    interior.add(dash);
+    // Neon across the dash top, just behind the cluster, where the driver sees it.
+    const dashStrip = new THREE.Mesh(new THREE.BoxGeometry(halfDash * 1.92, 0.012, 0.012), accent);
+    dashStrip.position.set(0, floorY + 0.542, dashZ + 0.187);
+    interior.add(dashStrip);
+    const cowl = new THREE.Mesh(new THREE.BoxGeometry(halfDash * 1.96, 0.08, 0.30), trim);
+    cowl.position.set(0, floorY + 0.52, dashZ - 0.14);
+    interior.add(cowl);
+
+    // A wide digital cluster behind the wheel, and a centre display.
+    const binnacle = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.17, 0.20), trim);
+    binnacle.position.set(-0.36, floorY + 0.52, dashZ + 0.02);
+    interior.add(binnacle);
+    const cluster = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.105), display);
+    cluster.position.set(-0.36, floorY + 0.525, dashZ + 0.125);
+    interior.add(cluster);
+
+    const stack = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.24, 0.14), trim);
+    stack.position.set(0.14, floorY + 0.47, dashZ + 0.09);
+    stack.rotation.x = -0.2;
+    interior.add(stack);
+    const centre = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.13), amber);
+    centre.position.set(0.14, floorY + 0.475, dashZ + 0.165);
+    centre.rotation.x = -0.2;
+    interior.add(centre);
+
+    const wheelGrp = new THREE.Group();
+    wheelGrp.position.set(-0.36, floorY + 0.50, wheelZ);
+    wheelGrp.rotation.x = -0.40;
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.165, 0.019, 8, 26), wheelRim);
+    wheelGrp.add(rim);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.035, 12), trim);
+    hub.rotation.x = Math.PI / 2;
+    wheelGrp.add(hub);
+    for (const a of [0, 2.2, -2.2]) {
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.15, 0.018), wheelRim);
+      spoke.position.set(Math.sin(a) * 0.075, Math.cos(a) * 0.075, 0);
+      spoke.rotation.z = -a;
+      wheelGrp.add(spoke);
+    }
+    interior.add(wheelGrp);
+
+    for (const sx of [-0.36, 0.36]) {
+      const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.10, 0.46), trim);
+      cushion.position.set(sx, floorY + 0.10, eyeZ + 0.26);
+      interior.add(cushion);
+      const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.58, 0.11), trim);
+      backrest.position.set(sx, floorY + 0.40, eyeZ + 0.50);
+      backrest.rotation.x = 0.18;
+      interior.add(backrest);
+      const headrest = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.09), trim);
+      headrest.position.set(sx, floorY + 0.76, eyeZ + 0.54);
+      interior.add(headrest);
+    }
+
+    if (!shell) {
+      // Stand-ins for the roof and pillars a single-surface shell cannot show
+      // from the inside.
+      for (const sgn of [-1, 1]) {
+        const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.5, 0.07), soft);
+        pillar.position.set(sgn * (halfWc - 0.07), floorY + 0.52, zFront + 0.04);
+        pillar.rotation.z = sgn * 0.16;
+        interior.add(pillar);
+      }
+      const liner = new THREE.Mesh(new THREE.BoxGeometry(halfWc * 1.9, 0.04, zBack - zFront - 0.2), soft);
+      liner.position.set(0, roofYc - 0.03, midZ);
+      interior.add(liner);
+    }
+
+    const mirrorStalk = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.09, 0.02), trim);
+    mirrorStalk.position.set(0, roofYc - 0.16, zFront + 0.10);
+    interior.add(mirrorStalk);
+    const rearMirror = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.055, 0.03), trim);
+    rearMirror.position.set(0, roofYc - 0.21, zFront + 0.10);
+    interior.add(rearMirror);
+  }
+  interior.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh) { m.castShadow = false; m.receiveShadow = false; }
+  });
+
+  mergeByMaterial(interior);
+  return { interior, hasInterior, cockpitEye };
+}
+
+/**
  * Merge a batch of geometries that share a material into one buffer, so forty
  * detail parts (seams, handles, slats, badges) cost one draw call instead of forty.
  * Everything is converted to non-indexed first — these parts are tiny, and it
  * removes any index-offset bookkeeping.
  */
-function mergeGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+export function mergeGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
   const pos: number[] = [];
   const nor: number[] = [];
   const uv: number[] = [];
@@ -447,6 +666,14 @@ export interface CarMeshes {
   hasInterior: boolean;
   /** Driver eye point in body space, derived from the cabin dimensions. */
   cockpitEye: THREE.Vector3;
+  /** Where the hood cam sits, in body space. */
+  hoodEye: THREE.Vector3;
+  /** Inner surface of the greenhouse, shown only in the cockpit view (modelled car). */
+  cabin?: THREE.Mesh;
+  /** Exterior pieces the cockpit view hides along with the shell and the glass. */
+  cockpitHidden?: THREE.Object3D[];
+  /** Neon that follows the underglow's colour — the rim rings on a modelled car. */
+  accentMat?: THREE.MeshBasicMaterial;
 }
 
 export interface CarLook {
@@ -455,6 +682,19 @@ export interface CarLook {
   glow: number;
   /** Neon-canyon reflection probe; without it the paint reflects a black sky. */
   envMap?: THREE.Texture | null;
+}
+
+/**
+ * Where the hood cam sits, in body space: over the bonnet, clear of the screen.
+ * Anywhere behind the cowl puts the camera among the cabin furniture, and the
+ * rear-view mirror a hand's width in front of the lens.
+ */
+export function hoodEyePoint(shape: CarShape, ride: number): THREE.Vector3 {
+  const S = shape.body;
+  const cowl = S.find((st) => (st.glassTop ?? 0) > 0);
+  if (!cowl) return new THREE.Vector3(0, 0.44, -0.24);
+  const z = cowl.z - 0.34;
+  return new THREE.Vector3(0, atZ(S, z, (s) => s.y1) - ride + 0.12, z);
 }
 
 export function buildCarMesh(shape: CarShape, look: CarLook): CarMeshes {
@@ -818,125 +1058,8 @@ export function buildCarMesh(shape: CarShape, look: CarLook): CarMeshes {
   }
 
   // ---- Interior -----------------------------------------------------------
-  // A cockpit view with no cockpit is the single clearest "this is a demo" tell.
-  const interior = new THREE.Group();
-  interior.name = 'interior';
+  const { interior, hasInterior, cockpitEye } = buildInterior(shape, RIDE, false, look.glow);
   inner.add(interior);
-  const cockpitEye = new THREE.Vector3(0, 0.3, 0);
-
-  const cabinSt = shape.body.filter((st) => (st.glassTop ?? 0) > 0);
-  const hasInterior = cabinSt.length >= 2;
-  if (hasInterior) {
-    const zFront = cabinSt[0]!.z;
-    const zBack = cabinSt[cabinSt.length - 1]!.z;
-    const roofYc = Math.max(...cabinSt.map((st) => st.y1));
-    const floorY = Math.min(...cabinSt.map((st) => st.y0)) + 0.22;
-    const halfWc = Math.max(...cabinSt.map((st) => st.wt ?? st.w * 0.78)) * 0.94;
-
-    const eyeZ = zFront + (zBack - zFront) * 0.34;
-    const eyeY = floorY + 0.74;
-    const dashZ = eyeZ - 0.60;
-    const wheelZ = eyeZ - 0.45;
-    cockpitEye.set(0, eyeY - RIDE, eyeZ);
-
-    const trim = new THREE.MeshStandardMaterial({ color: 0x14161c, roughness: 0.78, metalness: 0.12 });
-    const carpet = new THREE.MeshStandardMaterial({ color: 0x0b0c10, roughness: 0.96, metalness: 0.0 });
-    const soft = new THREE.MeshStandardMaterial({ color: 0x1b1e26, roughness: 0.88, metalness: 0.05 });
-    const wheelRim = new THREE.MeshStandardMaterial({ color: 0x0e1014, roughness: 0.55, metalness: 0.35 });
-    const cluster = new THREE.MeshBasicMaterial({ color: 0x1e6f80, toneMapped: false });
-    const cabinFill = new THREE.PointLight(0xffc79c, 1.1, 1.9, 2.2);
-    cabinFill.position.set(0, eyeY - 0.14, eyeZ + 0.22);
-    interior.add(cabinFill);
-
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(halfWc * 2, 0.06, zBack - zFront), carpet);
-    floor.position.set(0, floorY, (zFront + zBack) / 2);
-    interior.add(floor);
-    const tunnel = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.2, zBack - zFront - 0.2), trim);
-    tunnel.position.set(0, floorY + 0.13, (zFront + zBack) / 2);
-    interior.add(tunnel);
-
-    for (const sgn of [-1, 1]) {
-      const card = new THREE.Mesh(new THREE.BoxGeometry(0.05, roofYc - floorY - 0.16, zBack - zFront - 0.1), soft);
-      card.position.set(sgn * (halfWc - 0.03), (floorY + roofYc) / 2 - 0.02, (zFront + zBack) / 2);
-      interior.add(card);
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.5), trim);
-      arm.position.set(sgn * (halfWc - 0.09), floorY + 0.34, eyeZ - 0.1);
-      interior.add(arm);
-    }
-
-    const dash = new THREE.Mesh(new THREE.BoxGeometry(halfWc * 1.96, 0.30, 0.44), soft);
-    dash.position.set(0, floorY + 0.36, dashZ);
-    dash.rotation.x = -0.14;
-    interior.add(dash);
-    const cowl = new THREE.Mesh(new THREE.BoxGeometry(halfWc * 1.9, 0.08, 0.30), trim);
-    cowl.position.set(0, floorY + 0.52, dashZ - 0.14);
-    interior.add(cowl);
-
-    const binnacle = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.15, 0.20), trim);
-    binnacle.position.set(-0.36, floorY + 0.52, dashZ + 0.02);
-    interior.add(binnacle);
-    const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.085), cluster);
-    screen.position.set(-0.36, floorY + 0.525, dashZ + 0.125);
-    interior.add(screen);
-
-    const stack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.30, 0.16), trim);
-    stack.position.set(0.02, floorY + 0.44, dashZ + 0.04);
-    interior.add(stack);
-    const stackGlow = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.11),
-      new THREE.MeshBasicMaterial({ color: 0x8a3d12, toneMapped: false }));
-    stackGlow.position.set(0.02, floorY + 0.46, dashZ + 0.125);
-    interior.add(stackGlow);
-
-    const wheelGrp = new THREE.Group();
-    wheelGrp.position.set(-0.36, floorY + 0.50, wheelZ);
-    wheelGrp.rotation.x = -0.40;
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.165, 0.019, 8, 26), wheelRim);
-    wheelGrp.add(rim);
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.035, 12), trim);
-    hub.rotation.x = Math.PI / 2;
-    wheelGrp.add(hub);
-    for (const a of [0, 2.2, -2.2]) {
-      const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.15, 0.018), wheelRim);
-      spoke.position.set(Math.sin(a) * 0.075, Math.cos(a) * 0.075, 0);
-      spoke.rotation.z = -a;
-      wheelGrp.add(spoke);
-    }
-    interior.add(wheelGrp);
-
-    for (const sx of [-0.36, 0.36]) {
-      const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.10, 0.46), trim);
-      cushion.position.set(sx, floorY + 0.10, eyeZ + 0.26);
-      interior.add(cushion);
-      const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.58, 0.11), trim);
-      backrest.position.set(sx, floorY + 0.40, eyeZ + 0.50);
-      backrest.rotation.x = 0.18;
-      interior.add(backrest);
-      const headrest = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.09), trim);
-      headrest.position.set(sx, floorY + 0.76, eyeZ + 0.54);
-      interior.add(headrest);
-    }
-
-    for (const sgn of [-1, 1]) {
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.5, 0.07), soft);
-      pillar.position.set(sgn * (halfWc - 0.07), floorY + 0.52, zFront + 0.04);
-      pillar.rotation.z = sgn * 0.16;
-      interior.add(pillar);
-    }
-    const liner = new THREE.Mesh(new THREE.BoxGeometry(halfWc * 1.9, 0.04, zBack - zFront - 0.2), soft);
-    liner.position.set(0, roofYc - 0.03, (zFront + zBack) / 2);
-    interior.add(liner);
-
-    const mirrorStalk = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.09, 0.02), trim);
-    mirrorStalk.position.set(0, roofYc - 0.16, zFront + 0.10);
-    interior.add(mirrorStalk);
-    const rearMirror = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.055, 0.03), trim);
-    rearMirror.position.set(0, roofYc - 0.21, zFront + 0.10);
-    interior.add(rearMirror);
-  }
-  interior.traverse((o) => {
-    const m = o as THREE.Mesh;
-    if (m.isMesh) { m.castShadow = false; m.receiveShadow = false; }
-  });
 
   // ---- Underglow ----------------------------------------------------------
   const glowMat = new THREE.MeshBasicMaterial({
@@ -952,9 +1075,11 @@ export function buildCarMesh(shape: CarShape, look: CarLook): CarMeshes {
     const m = o as THREE.Mesh;
     if (m.isMesh) m.layers.enable(2);
   });
+  // Nothing of the cabin shows in a road reflection; take its draws back out of that pass.
+  interior.traverse((o) => o.layers.disable(2));
 
   return {
     group, bodyGroup: inner, body, glass, wheels, brakeMat, headMat,
-    underglow, exhausts, interior, hasInterior, cockpitEye,
+    underglow, exhausts, interior, hasInterior, cockpitEye, hoodEye: hoodEyePoint(shape, RIDE),
   };
 }

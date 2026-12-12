@@ -5,8 +5,12 @@
 import * as THREE from 'three';
 import { MeshBuilder, C } from './builder.ts';
 import type { PropSpec } from './layout.ts';
+import { Mulberry32 } from '../utils/rng.ts';
 
 const icoGeo = new THREE.IcosahedronGeometry(1, 1);
+/** Tree canopy puffs and fairy-light beads: the cheapest faceted solids there are. */
+const puffGeo = new THREE.IcosahedronGeometry(1, 0);
+const beadGeo = new THREE.TetrahedronGeometry(1, 0);
 const coneGeo = new THREE.ConeGeometry(1, 1, 10);
 const torusGeo = new THREE.TorusGeometry(1, 0.12, 8, 32);
 const sphereGeo = new THREE.SphereGeometry(1, 10, 8);
@@ -26,6 +30,36 @@ function place(
   S.set(sx, sy, sz);
   M.compose(V, Q, S);
   b.addGeometry(geo, M, color);
+}
+
+type Local = (x: number, z: number) => [number, number];
+
+/**
+ * Upright lit panel on a prop, on the local -Z face by default. The light on a
+ * vending machine or a traffic signal is on its front, not lying flat on top.
+ */
+function panel(
+  b: MeshBuilder, L: Local, lx: number, lz: number, y: number, w: number, h: number,
+  color: THREE.Color, face: -1 | 1 = -1,
+): void {
+  const corner = (dx: number, dy: number) => {
+    const [x, z] = L(lx + dx * face, lz);
+    return new THREE.Vector3(x, y + dy, z);
+  };
+  b.quad(corner(-w / 2, -h / 2), corner(w / 2, -h / 2), corner(w / 2, h / 2), corner(-w / 2, h / 2),
+    [0, 0], [1, 0], [1, 1], [0, 1], color);
+}
+
+/** Horizontal lit panel facing down: the lit underside of a lamp head or a canopy. */
+function underside(
+  b: MeshBuilder, L: Local, lx: number, lz: number, y: number, w: number, d: number, color: THREE.Color,
+): void {
+  const [ax, az] = L(lx - w / 2, lz - d / 2);
+  const [bx, bz] = L(lx + w / 2, lz - d / 2);
+  const [cx, cz] = L(lx + w / 2, lz + d / 2);
+  const [dx, dz] = L(lx - w / 2, lz + d / 2);
+  b.quad(new THREE.Vector3(ax, y, az), new THREE.Vector3(dx, y, dz), new THREE.Vector3(cx, y, cz),
+    new THREE.Vector3(bx, y, bz), [0, 0], [1, 0], [1, 1], [0, 1], color, new THREE.Vector3(0, -1, 0));
 }
 
 /** Adds the prop to the right batches. Returns the ground light colour (or null). */
@@ -52,7 +86,7 @@ export function addProp(
       solid.box(hx, 7.52 * s, hz, 0.92 * s, 0.16 * s, 0.42 * s, p.rot, C.metalDark);
       const [ex, ez] = L(0, -1.95 * s);
       emissive.box(ex, 7.47 * s, ez, 0.8 * s, 0.07 * s, 0.3 * s, p.rot, new THREE.Color(2.6, 2.3, 1.7));
-      emissive.groundQuad(ex, ez, 1.1 * s, 0.55 * s, 7.40 * s, new THREE.Color(2.0, 1.8, 1.35), p.rot);
+      underside(emissive, L, 0, -1.95 * s, 7.432 * s, 0.8 * s, 0.3 * s, new THREE.Color(2.6, 2.3, 1.7));
       return new THREE.Color(1.0, 0.82, 0.58);
     }
 
@@ -64,8 +98,7 @@ export function addProp(
       solid.box(hx, 5.3, hz, 0.36, 1.0, 0.3, p.rot, C.metalDark);
       const colors = [new THREE.Color(2.2, 0.25, 0.2), new THREE.Color(2.0, 1.5, 0.2), new THREE.Color(0.2, 2.0, 0.9)];
       for (let i = 0; i < 3; i++) {
-        const [lx, lz] = L(0, -3.56);
-        emissive.groundQuad(lx, lz, 0.2, 0.2, 5.6 - i * 0.28, colors[i]!, p.rot);
+        panel(emissive, L, 0, -3.56, 5.6 - i * 0.28, 0.2, 0.2, colors[i]!);
       }
       return null;
     }
@@ -77,14 +110,15 @@ export function addProp(
       solid.box(bx, 1.93, bz, 1.08, 0.06, 0.84, p.rot, C.metalDark);
       const [fx, fz] = L(0, -0.42);
       const tint = new THREE.Color().setHSL(0.53 + (seed % 7) * 0.03, 0.75, 0.55);
-      emissive.groundQuad(fx, fz, 0.86, 1.24, 1.28, new THREE.Color(1.5, 1.6, 1.7), p.rot);
+      panel(emissive, L, 0, -0.415, 1.28, 0.86, 1.24, new THREE.Color(1.5, 1.6, 1.7));
       solid.box(fx, 0.42, fz + 0.01, 0.9, 0.42, 0.05, p.rot, tint);
       return null;
     }
 
     case 'bollard': {
       solid.cylinder(p.x, 0, p.z, 0.09, 0.85, 6, C.metalDark);
-      emissive.groundQuad(p.x, p.z, 0.19, 0.19, 0.86, new THREE.Color(0.4, 1.5, 1.9));
+      // A lit ring near the top, which is what a bollard light actually is.
+      emissive.cylinder(p.x, 0.7, p.z, 0.095, 0.07, 6, new THREE.Color(0.4, 1.5, 1.9), false);
       return null;
     }
 
@@ -96,13 +130,37 @@ export function addProp(
     }
 
     case 'tree': {
-      solid.cylinder(p.x, 0, p.z, 0.16 * s, 2.4 * s, 6, new THREE.Color(0x2a211c));
-      const pink = p.district === 'oldtown';
-      const leaf = pink ? new THREE.Color(0x8a4a63) : C.foliage;
-      place(foliage, icoGeo, leaf, p.x, 3.0 * s, p.z, 1.15 * s, 0.95 * s, 1.15 * s);
-      place(foliage, icoGeo, leaf, p.x + 0.5 * s, 3.5 * s, p.z - 0.3 * s, 0.8 * s, 0.7 * s, 0.8 * s);
-      place(foliage, icoGeo, leaf, p.x - 0.45 * s, 3.4 * s, p.z + 0.35 * s, 0.75 * s, 0.65 * s, 0.75 * s);
-      return null;
+      const pink = p.district === 'oldtown' || p.district === 'waterfront' || seed % 4 === 0;
+      const tr = new Mulberry32(seed * 7919 + 17);
+      const bark = new THREE.Color(0x2a211c);
+      solid.cylinder(p.x, 0, p.z, 0.18 * s, 2.3 * s, 6, bark);
+      for (let i = 0; i < 3; i++) {
+        const a = tr.nextFloat() * Math.PI * 2;
+        solid.tube(new THREE.Vector3(p.x, 1.8 * s, p.z),
+          new THREE.Vector3(p.x + Math.cos(a) * 0.95 * s, 3.1 * s, p.z + Math.sin(a) * 0.95 * s),
+          0.06 * s, 4, bark);
+      }
+      // A canopy of small faceted puffs: one ball on a stick reads as a lollipop.
+      const leaf = pink ? new THREE.Color(0xc4688f) : new THREE.Color(0x2f5a3c);
+      for (let i = 0; i < 11; i++) {
+        const a = i * 2.39996 + tr.nextFloat() * 0.5;
+        const r = (0.5 + 0.8 * ((i * 0.61803) % 1)) * s;
+        const y = (2.8 + tr.nextFloat() * 1.2) * s;
+        const sc = (0.5 + tr.nextFloat() * 0.42) * s;
+        place(foliage, puffGeo, leaf.clone().multiplyScalar(0.75 + tr.nextFloat() * 0.5),
+          p.x + Math.cos(a) * r, y, p.z + Math.sin(a) * r, sc, sc * 0.82, sc,
+          tr.nextFloat() * 3, tr.nextFloat() * 3, 0);
+      }
+      // Fairy lights in the canopy: what makes a street tree read at night.
+      const bead = pink ? new THREE.Color(2.6, 1.3, 1.9) : new THREE.Color(1.7, 1.9, 1.8);
+      for (let i = 0; i < 6; i++) {
+        const a = i * 1.05 + tr.nextFloat();
+        const r = (0.7 + tr.nextFloat() * 0.7) * s;
+        place(emissive, beadGeo, bead, p.x + Math.cos(a) * r, (2.9 + tr.nextFloat() * 1.3) * s,
+          p.z + Math.sin(a) * r, 0.07 * s, 0.07 * s, 0.07 * s);
+      }
+      // Blossom trees spill pink onto the pavement.
+      return pink ? new THREE.Color(0.62, 0.26, 0.46) : null;
     }
 
     case 'bus_stop': {
@@ -190,8 +248,7 @@ export function addProp(
 
     case 'sign_small': {
       solid.cylinder(p.x, 0, p.z, 0.05, 2.6, 5, C.metal);
-      const [sx, sz] = L(0, -0.12);
-      emissive.groundQuad(sx, sz, 0.9, 0.6, 2.35, new THREE.Color(1.4, 1.2, 0.8), p.rot);
+      panel(emissive, L, 0, -0.06, 2.35, 0.9, 0.6, new THREE.Color(1.4, 1.2, 0.8));
       return null;
     }
 

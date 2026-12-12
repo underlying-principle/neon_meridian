@@ -1,0 +1,22 @@
+@import "tailwindcss";
+
+:root { color-scheme: dark; --nm-cyan:#35e8ff; --nm-magenta:#ff3df0; font-family:"Segoe UI",system-ui,sans-serif; }
+* { box-sizing:border-box; }
+html,body,#root { margin:0; width:100%; height:100%; overflow:hidden; background:#05060f; }
+body { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; touch-action:none; overscroll-behavior:none; }
+#app { position:fixed; inset:0; overflow:hidden; }
+#underlay { position:absolute; inset:0; background:radial-gradient(120% 60% at 50% 100%,rgba(90,31,82,.55),rgba(18,58,74,.35) 45%,transparent 75%),linear-gradient(#0b0a1c,#141227 55%,#1d2038); }
+#game-canvas { position:absolute; inset:0; display:block; width:100%; height:100%; outline:none; }
+#boot { position:absolute; inset:0; z-index:100; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; color:#cfd6ff; background:radial-gradient(ellipse at 50% 35%,#151b35 0%,#080a17 45%,#04050c 100%); }
+#boot::before { content:""; position:absolute; inset:0; pointer-events:none; opacity:.25; background-image:linear-gradient(rgba(53,232,255,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(53,232,255,.04) 1px,transparent 1px); background-size:48px 48px; mask-image:linear-gradient(transparent,#000,transparent); }
+.boot-mark { display:flex; align-items:center; gap:14px; color:#35e8ff; font:11px ui-monospace,monospace; letter-spacing:.3em; }
+.boot-mark i { display:block; width:60px; height:1px; background:linear-gradient(90deg,transparent,#35e8ff); }
+.boot-mark i:last-child { transform:scaleX(-1); }
+#boot-title { position:relative; font-size:clamp(30px,5.4vw,72px); line-height:1; font-weight:750; letter-spacing:.13em; color:#f3f7ff; text-shadow:0 0 30px rgba(53,232,255,.25); }
+#boot-title span { color:#ff71df; }
+#boot-sub { color:#7d86b8; font-size:10px; letter-spacing:.42em; }
+#boot-bar-wrap { width:min(460px,74vw); height:3px; margin-top:20px; overflow:hidden; background:#181c33; }
+#boot-bar { height:100%; background:linear-gradient(90deg,#35e8ff,#ff3df0); box-shadow:0 0 18px #35e8ff; transition:width .18s linear; }
+#boot-status { min-height:18px; max-width:80vw; text-align:center; color:#8c96bd; font:10px ui-monospace,monospace; letter-spacing:.14em; }
+.boot-meta { position:absolute; bottom:28px; color:#414b70; font:9px ui-monospace,monospace; letter-spacing:.2em; }
+@media(max-width:700px){#boot-title{letter-spacing:.07em}.boot-meta{font-size:7px}.nm-dock{display:none!important}}

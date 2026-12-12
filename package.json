@@ -1,28 +1,33 @@
 {
-  "name": "neon-meridian",
+  "name": "react-vite-tailwind",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "assets": "node tools/fetch-assets.mjs",
-    "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
   },
   "dependencies": {
-    "@dimforge/rapier3d-compat": "0.21.0",
-    "@playgama/bridge": "2.5.1",
-    "postprocessing": "6.39.6",
-    "three": "0.187.0"
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "@playgama/bridge": "^2.5.1",
+    "clsx": "2.1.1",
+    "postprocessing": "^6.39.6",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "tailwind-merge": "3.4.0",
+    "three": "^0.187.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@tailwindcss/vite": "4.1.17",
+    "@types/node": "22.19.17",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
     "@types/three": "^0.187.0",
-    "puppeteer-core": "26.0.0",
-    "typescript": "7.0.2",
-    "vite": "8.4.1",
-    "vitest": "4.1.8"
+    "@vitejs/plugin-react": "5.1.1",
+    "tailwindcss": "4.1.17",
+    "typescript": "5.9.3",
+    "vite": "7.3.7",
+    "vite-plugin-singlefile": "2.3.0"
   }
 }
